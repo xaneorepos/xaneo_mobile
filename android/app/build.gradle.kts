@@ -21,6 +21,9 @@ val localBuildHost = buildHost == "localhost" || buildHost.endsWith(".local") ||
         buildHost.startsWith("fd") || buildHost.startsWith("fe80:"))) ||
     (buildHost.startsWith("172.") &&
         buildHost.split('.').getOrNull(1)?.toIntOrNull()?.let { it in 16..31 } == true)
+val releaseKeystore = providers.environmentVariable("XANEO_ANDROID_KEYSTORE_PATH").orNull
+val releaseKeystorePassword =
+    providers.environmentVariable("XANEO_ANDROID_KEYSTORE_PASSWORD").orNull
 
 plugins {
     id("com.android.application")
@@ -32,7 +35,7 @@ plugins {
 android {
     namespace = "net.xaneo"
     compileSdk = flutter.compileSdkVersion
-    // ndkVersion = flutter.ndkVersion
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
@@ -53,11 +56,25 @@ android {
         manifestPlaceholders["appLabel"] = if (localBuildHost) "Xaneo Beta" else "Xaneo"
     }
 
+    signingConfigs {
+        if (!localBuildHost && releaseKeystore != null) {
+            check(!releaseKeystorePassword.isNullOrEmpty()) {
+                "XANEO_ANDROID_KEYSTORE_PASSWORD is required for Android release signing."
+            }
+            create("productionRelease") {
+                storeFile = file(releaseKeystore)
+                storeType = "PKCS12"
+                storePassword = releaseKeystorePassword
+                keyAlias = "xaneo-release"
+                keyPassword = releaseKeystorePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("productionRelease")
+                ?: signingConfigs.getByName("debug")
         }
     }
 }

@@ -117,6 +117,14 @@ flutter build apk --release
 flutter build appbundle --release
 ```
 
+GitHub Actions подписывает APK и AAB постоянным ключом из секретов
+`XANEO_ANDROID_KEYSTORE_BASE64` и `XANEO_ANDROID_KEYSTORE_PASSWORD`. Хранилище
+должно быть в формате PKCS12 с псевдонимом `xaneo-release` и одним паролем для
+хранилища и ключа. Для локальной сборки с той же подписью передай путь к
+хранилищу в `XANEO_ANDROID_KEYSTORE_PATH` и пароль в
+`XANEO_ANDROID_KEYSTORE_PASSWORD`. Workflow сверяет SHA-256 сертификата с
+закреплённым отпечатком перед сборкой.
+
 При сборке для локального адреса Android использует отдельный идентификатор
 `net.xaneo.beta` и имя **Xaneo Beta**. Такая сборка устанавливается рядом с
 обычным **Xaneo** (`net.xaneo`), с отдельными данными и настройками:

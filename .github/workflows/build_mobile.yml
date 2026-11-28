@@ -72,8 +72,33 @@ jobs:
       - name: Run Code Generation (Drift database classes)
         run: dart run build_runner build --delete-conflicting-outputs
 
+      - name: Load Android release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.XANEO_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.XANEO_ANDROID_KEYSTORE_PASSWORD }}
+          EXPECTED_CERT_SHA256: 94890ae00fcfa90f3514e0a0defee5be0229c65395abf96fa1e5efee41b298aa
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" ]]; then
+            echo "::error::Android release signing secrets are missing."
+            exit 1
+          fi
+          umask 077
+          KEYSTORE_PATH="$RUNNER_TEMP/xaneo-release.p12"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          CERT_SHA256=$(keytool -exportcert -storetype PKCS12 -keystore "$KEYSTORE_PATH" \
+            -storepass:env KEYSTORE_PASSWORD -alias xaneo-release | sha256sum | cut -d' ' -f1)
+          if [[ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::The Android signing key does not match the published release certificate."
+            exit 1
+          fi
+          echo "XANEO_ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "XANEO_ANDROID_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+
       # Сборка отдельных APK файлов для каждой процессорной архитектуры (ARM 32-bit, ARM 64-bit, x86_64)
       - name: Build APKs (armeabi-v7a, arm64-v8a, x86_64)
+        env:
+          XANEO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.XANEO_ANDROID_KEYSTORE_PASSWORD }}
         run: |
           flutter build apk --split-per-abi --release \
             --build-name="$APP_VERSION" \
@@ -84,6 +109,8 @@ jobs:
 
       # Сборка общего Android App Bundle (AAB) для загрузки в Google Play
       - name: Build App Bundle (AAB)
+        env:
+          XANEO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.XANEO_ANDROID_KEYSTORE_PASSWORD }}
         run: |
           flutter build appbundle --release \
             --build-name="$APP_VERSION" \
@@ -91,6 +118,31 @@ jobs:
             --dart-define=API_BASE_URL="$API_BASE_URL" \
             --dart-define=APP_VERSION="$APP_VERSION" \
             --dart-define=BUILD_NUMBER="$BUILD_NUMBER"
+
+      - name: Verify Android release signatures
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          for APK in build/app/outputs/flutter-apk/*.apk; do
+            CERT_SHA256=$("$APKSIGNER" verify --print-certs "$APK" |
+              sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            if [[ "$CERT_SHA256" != "$XANEO_ANDROID_CERT_SHA256" ]]; then
+              echo "::error::Unexpected Android signing certificate for $APK."
+              exit 1
+            fi
+          done
+          AAB=build/app/outputs/bundle/release/app-release.aab
+          jarsigner -verify "$AAB"
+          CERT_SHA256=$(keytool -printcert -jarfile "$AAB" |
+            awk '/SHA256:/ { gsub(/:/, "", $2); print tolower($2); exit }')
+          if [[ "$CERT_SHA256" != "$XANEO_ANDROID_CERT_SHA256" ]]; then
+            echo "::error::Unexpected Android signing certificate for $AAB."
+            exit 1
+          fi
+
+      - name: Remove signing key from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/xaneo-release.p12"
 
       - name: Upload Android Artifacts
         uses: actions/upload-artifact@v4
