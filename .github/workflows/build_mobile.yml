@@ -124,8 +124,10 @@ jobs:
           set -euo pipefail
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           for APK in build/app/outputs/flutter-apk/*.apk; do
+            # Newer build tools label certificates by signature scheme.
             CERT_SHA256=$("$APKSIGNER" verify --print-certs "$APK" |
-              sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+              sed -nE 's/^.*[[:space:]]certificate SHA-256 digest: ([[:xdigit:]]{64})[[:space:]]*$/\1/p' |
+              tr '[:upper:]' '[:lower:]' | sort -u)
             if [[ "$CERT_SHA256" != "$XANEO_ANDROID_CERT_SHA256" ]]; then
               echo "::error::Unexpected Android signing certificate for $APK."
               exit 1
