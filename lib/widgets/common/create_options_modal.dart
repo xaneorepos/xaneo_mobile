@@ -1,28 +1,31 @@
 import 'package:flutter/material.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/chat/chat_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/chat/chat_local_repository.dart';
 import '../../services/chat/chat_service.dart';
 import '../../services/chat/group_channel_service.dart';
-import '../../styles/app_styles.dart';
+import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 import 'create_channel_modal.dart';
 import 'create_group_modal.dart';
 import 'global_search_modal.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
 /// Легковесное модальное окно выбора варианта создания (Личный чат, Группа, Канал)
-class CreateOptionsModal extends StatelessWidget {
+class CreateOptionsModal extends BaseCustomModal {
   final ChatService chatService;
   final GroupChannelService groupChannelService;
   final LocalChatRepository localChatRepo;
+  final bool Function(ChatModel)? onOpenChat;
 
   const CreateOptionsModal({
     super.key,
     required this.chatService,
     required this.groupChannelService,
     required this.localChatRepo,
+    this.onOpenChat,
   });
 
   static Future<void> show({
@@ -30,233 +33,137 @@ class CreateOptionsModal extends StatelessWidget {
     required ChatService chatService,
     required GroupChannelService groupChannelService,
     required LocalChatRepository localChatRepo,
+    bool Function(ChatModel)? onOpenChat,
   }) async {
-    await showModalBottomSheet(
+    await BaseCustomModal.show<void>(
       context: context,
-      backgroundColor: Colors.transparent,
-      barrierColor: Colors.black54,
-      builder: (ctx) => CreateOptionsModal(
+      child: CreateOptionsModal(
         chatService: chatService,
         groupChannelService: groupChannelService,
         localChatRepo: localChatRepo,
+        onOpenChat: onOpenChat,
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: context.xaneoSurface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        border: Border(
-          top: BorderSide(
-            color: context.xaneoDivider,
-            width: 1.5,
+  State<CreateOptionsModal> createState() => _CreateOptionsModalState();
+}
+
+class _CreateOptionsModalState
+    extends BaseCustomModalState<CreateOptionsModal> {
+  @override
+  bool get fitContent => true;
+
+  @override
+  Widget buildContent(BuildContext context, ScrollController scrollController) {
+    final options = widget;
+    final l10n = AppLocalizations.of(context);
+    return SingleChildScrollView(
+      controller: scrollController,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MobileModalHeader(
+            title: Text(l10n?.sozdatNovyyChat_fd41 ?? 'New chat'),
+            trailing: const MobileModalCloseButton(),
           ),
-        ),
-      ),
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Drag Handle
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: context.xaneoOverlay(0.18),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
+          const SizedBox(height: 8),
+          _buildOptionItem(
+            icon: Icons.chat_bubble_outline_rounded,
+            title:
+                (AppLocalizations.of(context)?.lichnyyChat_cbec ?? 'Fallback'),
+            subtitle: (AppLocalizations.of(context)
+                    ?.nachatObschenieSPolzovatelem_0578 ??
+                'Fallback'),
+            onTap: () async {
+              final authProvider = context.read<AuthProvider>();
+              final rootContext = Navigator.of(context).context;
 
-              // Заголовок
-              Padding(
-                padding: EdgeInsets.only(left: 4, bottom: 14),
-                child: Text(
-                  (AppLocalizations.of(context)?.sozdatNovyyChat_fd41 ??
-                      'Fallback'),
-                  style: TextStyle(
-                    color: context.xaneoTextPrimary,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    fontFamily: null,
-                    letterSpacing: -0.5,
-                  ),
-                ),
-              ),
+              Navigator.of(context).pop();
+              await Future.delayed(const Duration(milliseconds: 320));
+              if (!rootContext.mounted) return;
 
-              // Вариант 1: Личный чат
-              _buildOptionItem(
-                context: context,
-                icon: FontAwesomeIcons.solidComment,
-                iconColor: const Color(0xFF60A5FA),
-                title: (AppLocalizations.of(context)?.lichnyyChat_cbec ??
-                    'Fallback'),
-                subtitle: (AppLocalizations.of(context)
-                        ?.nachatObschenieSPolzovatelem_0578 ??
-                    'Fallback'),
-                onTap: () async {
-                  final authProvider = context.read<AuthProvider>();
-                  final rootContext = Navigator.of(context).context;
-
-                  Navigator.of(context).pop();
-                  await Future.delayed(const Duration(milliseconds: 320));
-                  if (!rootContext.mounted) return;
-
-                  GlobalSearchModal.show(
-                    context: rootContext,
-                    chatService: chatService,
-                    localChatRepo: localChatRepo,
-                    authProvider: authProvider,
-                  );
-                },
-              ),
-
-              SizedBox(height: 10),
-
-              // Вариант 2: Создать группу
-              _buildOptionItem(
-                context: context,
-                icon: FontAwesomeIcons.users,
-                iconColor: const Color(0xFF34D399),
-                title: (AppLocalizations.of(context)?.sozdatGruppu_459f ??
-                    'Fallback'),
-                subtitle: (AppLocalizations.of(context)
-                        ?.gruppovoyChatDlyaObscheniyaS_01ba ??
-                    'Fallback'),
-                onTap: () async {
-                  final rootContext = Navigator.of(context).context;
-
-                  Navigator.of(context).pop();
-                  await Future.delayed(const Duration(milliseconds: 320));
-                  if (!rootContext.mounted) return;
-
-                  CreateGroupModal.show(
-                    context: rootContext,
-                    groupChannelService: groupChannelService,
-                    localChatRepo: localChatRepo,
-                  );
-                },
-              ),
-
-              SizedBox(height: 10),
-
-              // Вариант 3: Создать канал
-              _buildOptionItem(
-                context: context,
-                icon: FontAwesomeIcons.bullhorn,
-                iconColor: const Color(0xFFA78BFA),
-                title: (AppLocalizations.of(context)?.sozdatKanal_9022 ??
-                    'Fallback'),
-                subtitle: (AppLocalizations.of(context)
-                        ?.kanalDlyaShirokoyAuditorii_9dba ??
-                    'Fallback'),
-                onTap: () async {
-                  final rootContext = Navigator.of(context).context;
-
-                  Navigator.of(context).pop();
-                  await Future.delayed(const Duration(milliseconds: 320));
-                  if (!rootContext.mounted) return;
-
-                  CreateChannelModal.show(
-                    context: rootContext,
-                    groupChannelService: groupChannelService,
-                    localChatRepo: localChatRepo,
-                  );
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
+              GlobalSearchModal.show(
+                context: rootContext,
+                chatService: options.chatService,
+                localChatRepo: options.localChatRepo,
+                onOpenChat: options.onOpenChat,
+                authProvider: authProvider,
+              );
+            },
           ),
-        ),
+
+          const Divider(height: 1),
+
+          // Вариант 2: Создать группу
+          _buildOptionItem(
+            icon: Icons.groups_outlined,
+            title:
+                (AppLocalizations.of(context)?.sozdatGruppu_459f ?? 'Fallback'),
+            subtitle: (AppLocalizations.of(context)
+                    ?.gruppovoyChatDlyaObscheniyaS_01ba ??
+                'Fallback'),
+            onTap: () async {
+              final rootContext = Navigator.of(context).context;
+
+              Navigator.of(context).pop();
+              await Future.delayed(const Duration(milliseconds: 320));
+              if (!rootContext.mounted) return;
+
+              CreateGroupModal.show(
+                context: rootContext,
+                groupChannelService: options.groupChannelService,
+                localChatRepo: options.localChatRepo,
+                onOpenChat: options.onOpenChat,
+              );
+            },
+          ),
+
+          const Divider(height: 1),
+
+          // Вариант 3: Создать канал
+          _buildOptionItem(
+            icon: Icons.campaign_outlined,
+            title:
+                (AppLocalizations.of(context)?.sozdatKanal_9022 ?? 'Fallback'),
+            subtitle: (AppLocalizations.of(context)
+                    ?.kanalDlyaShirokoyAuditorii_9dba ??
+                'Fallback'),
+            onTap: () async {
+              final rootContext = Navigator.of(context).context;
+
+              Navigator.of(context).pop();
+              await Future.delayed(const Duration(milliseconds: 320));
+              if (!rootContext.mounted) return;
+
+              CreateChannelModal.show(
+                context: rootContext,
+                groupChannelService: options.groupChannelService,
+                localChatRepo: options.localChatRepo,
+                onOpenChat: options.onOpenChat,
+              );
+            },
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildOptionItem({
-    required BuildContext context,
-    required dynamic icon,
-    required Color iconColor,
+    required IconData icon,
     required String title,
     required String subtitle,
     required VoidCallback onTap,
-  }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
+  }) =>
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(icon, size: 21),
+        title: Text(title),
+        subtitle: Text(subtitle,
+            style: Theme.of(context).listTileTheme.subtitleTextStyle),
+        trailing: const Icon(Icons.chevron_right, size: 20),
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(
-            color: context.xaneoOverlay(0.04),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: context.xaneoDivider,
-              width: 1,
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: iconColor.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Center(
-                  child: FaIcon(
-                    icon,
-                    color: iconColor,
-                    size: 18,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        color: context.xaneoTextPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        fontFamily: null,
-                        letterSpacing: -0.3,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: const TextStyle(
-                        color: Color(0xFF888888),
-                        fontSize: 13,
-                        fontFamily: null,
-                        letterSpacing: -0.2,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const FaIcon(
-                FontAwesomeIcons.chevronRight,
-                color: Color(0xFF555555),
-                size: 13,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+      );
 }

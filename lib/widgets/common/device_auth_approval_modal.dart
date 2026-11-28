@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/app_localizations.dart';
 import '../../styles/app_styles.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 
 class DeviceAuthApprovalModal extends BaseCustomModal {
   const DeviceAuthApprovalModal({
@@ -52,19 +53,9 @@ class _DeviceAuthApprovalModalState
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: _SecurityIcon(),
-        ),
-        const SizedBox(height: 18),
-        Text(
-          l10n?.authNotificationConfirmLogin ?? 'Confirm login',
-          style: TextStyle(
-            color: context.xaneoTextPrimary,
-            fontSize: 21,
-            fontWeight: FontWeight.w700,
-            height: 1.15,
-          ),
+        MobileModalHeader(
+          title: Text(l10n?.authNotificationConfirmLogin ?? 'Confirm login'),
+          leading: const _SecurityIcon(),
         ),
         const SizedBox(height: 10),
         Text(
@@ -103,38 +94,11 @@ class _DeviceAuthApprovalModalState
         ),
         const SizedBox(height: 22),
         FilledButton(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(54),
-            backgroundColor: context.xaneoTextPrimary,
-            foregroundColor: context.xaneoSurface,
-            overlayColor: context.xaneoTextMuted,
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            textStyle: Theme.of(context).textTheme.labelLarge!.copyWith(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
           onPressed: () => Navigator.of(context).pop(true),
           child: Text(l10n?.deviceAuthApprovalAllow ?? 'Allow Login'),
         ),
         const SizedBox(height: 4),
-        OutlinedButton(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size.fromHeight(54),
-            foregroundColor: context.xaneoTextMuted,
-            overlayColor: context.xaneoOverlay(0.06),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            side: BorderSide(color: context.xaneoDivider),
-            textStyle: Theme.of(context).textTheme.labelLarge!.copyWith(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
+        TextButton(
           onPressed: () => Navigator.of(context).pop(false),
           child: Text(l10n?.deviceAuthApprovalDecline ?? 'Decline'),
         ),

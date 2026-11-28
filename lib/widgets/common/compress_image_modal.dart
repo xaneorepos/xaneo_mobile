@@ -3,6 +3,7 @@ import 'package:xaneo/l10n/app_localizations.dart';
 import '../../styles/app_styles.dart';
 
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 
 /// Выбирает только способ отображения: фото или файл.
 /// Исходное изображение не пережимается.
@@ -35,13 +36,8 @@ class _CompressImageModalState
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          'Отправка фото',
-          style: TextStyle(
-            color: context.xaneoTextPrimary,
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-          ),
+        MobileModalHeader(
+          title: Text('Отправка фото'),
         ),
         const SizedBox(height: 16),
         InkWell(
@@ -73,7 +69,7 @@ class _CompressImageModalState
         Row(
           children: [
             Expanded(
-              child: OutlinedButton(
+              child: TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: Text(l10n?.cancel ?? 'Отмена'),
               ),

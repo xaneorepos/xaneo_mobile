@@ -1,27 +1,22 @@
-import '../../config/feature_flags.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
-import '../../config/app_config.dart';
-import '../../models/auth/user_model.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../l10n/account_localizations.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/playback_provider.dart';
 import '../../styles/app_styles.dart';
+import 'settings_screen.dart';
 import '../../widgets/common/liquid_glass_nav_bar.dart';
-import '../auth/login_screen.dart';
 import '../chat/chat_list_screen.dart';
+import '../chat/archived_chats_screen.dart';
+import '../chat/chat_screen.dart';
 import '../contacts/contacts_screen.dart';
+import '../../models/chat/chat_model.dart';
+import '../chat/widgets/chat_surfaces.dart';
 import '../../services/webrtc/call_manager.dart';
 import '../../widgets/common/incoming_call_modal.dart';
-import '../../providers/locale_provider.dart';
 import '../../providers/appearance_provider.dart';
-import '../../widgets/common/mobile_settings_modals.dart';
-import '../../widgets/common/mobile_xnx_theme_modal.dart';
-import '../../widgets/common/mobile_language_modal.dart';
-import '../../widgets/common/mobile_accounts_modal.dart';
-import '../../widgets/common/mobile_xb_subscription_modal.dart';
-import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/common/music_playlist_modal.dart';
 import '../../widgets/common/track_artwork.dart';
 import '../../services/notifications/notification_service.dart';
@@ -33,9 +28,12 @@ import '../../models/update/app_version_info.dart';
 import '../../widgets/common/custom_update_toast.dart';
 import '../../widgets/common/device_auth_approval_modal.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
-import '../../l10n/account_localizations.dart';
-import '../../l10n/appearance_strings.dart';
-import '../../l10n/xb_subscription_localizations.dart';
+import '../../widgets/common/custom_toast.dart';
+import '../../widgets/common/avatar_widget.dart';
+import '../../widgets/common/mobile_accounts_modal.dart';
+import '../../styles/tablet_layout.dart';
+
+enum _TabletSection { settings, contacts }
 
 /// Главный экран приложения (после авторизации)
 class MainScreen extends StatefulWidget {
@@ -46,8 +44,15 @@ class MainScreen extends StatefulWidget {
 }
 
 class _MainScreenState extends State<MainScreen> {
+  static const _sidebarWidthKey = 'tablet_chat_list_width';
+  static const _minSidebarWidth = 280.0;
+  static const _maxSidebarWidth = 500.0;
+  double _sidebarWidth = 320;
+  bool _sidebarResized = false;
+  bool _viewingArchive = false;
   int _currentIndex = 0;
   late final PageController _pageController;
+  ({int? userId, ChatModel chat})? _openChat;
   Timer? _deviceAuthTimer;
   StreamSubscription<Map<String, dynamic>>? _presenceEventsSubscription;
   PresenceService? _presenceService;
@@ -59,6 +64,7 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: _currentIndex);
+    unawaited(_restoreSidebarWidth());
 
     // Подписываемся на CallManager для отслеживания входящих вызовов
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -193,8 +199,10 @@ class _MainScreenState extends State<MainScreen> {
       return true;
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Не удалось обработать запрос на вход')),
+        CustomToast.show(
+          context,
+          'Не удалось обработать запрос на вход',
+          type: ToastType.error,
         );
       }
       return false;
@@ -224,6 +232,114 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  bool _showChatInPane(ChatModel chat, int? expectedUserId) {
+    if (!mounted) return true;
+    final userId = context.read<AuthProvider>().user?.id;
+    if (userId != expectedUserId) return true;
+    if (!TabletLayout.fits(MediaQuery.sizeOf(context))) return false;
+    if (_openChat?.userId == userId && _openChat?.chat.id == chat.id) {
+      return true;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _openChat = (userId: userId, chat: chat));
+    return true;
+  }
+
+  Future<void> _restoreSidebarWidth() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getDouble(_sidebarWidthKey);
+    if (!mounted || _sidebarResized || saved == null || !saved.isFinite) return;
+    setState(
+        () => _sidebarWidth = saved.clamp(_minSidebarWidth, _maxSidebarWidth));
+  }
+
+  Future<void> _saveSidebarWidth() async {
+    final width = _sidebarWidth;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_sidebarWidthKey, width);
+  }
+
+  Future<void> _showTabletMenu(
+    BuildContext anchorContext,
+    int? activeUserId,
+  ) async {
+    final navigator = Navigator.of(context);
+    final overlay = navigator.overlay!.context.findRenderObject()! as RenderBox;
+    final anchor = anchorContext.findRenderObject()! as RenderBox;
+    final origin = anchor.localToGlobal(Offset.zero, ancestor: overlay);
+    final menuOrigin = origin + Offset(0, anchor.size.height + 6);
+    final strings = AppLocalizations.of(context)!;
+    final section = await showMenu<_TabletSection>(
+      context: context,
+      color: context.xaneoSurfaceElevated,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(context.xaneoRadius(16)),
+        side: BorderSide(color: context.xaneoDivider),
+      ),
+      position: RelativeRect.fromSize(
+        menuOrigin & Size(anchor.size.width, 0),
+        overlay.size,
+      ),
+      items: [
+        PopupMenuItem(
+          value: _TabletSection.settings,
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.settings_outlined),
+            title: Text(strings.settings),
+          ),
+        ),
+        PopupMenuItem(
+          value: _TabletSection.contacts,
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.people_outline_rounded),
+            title: Text(strings.contacts),
+          ),
+        ),
+      ],
+    );
+    if (!mounted || section == null) return;
+
+    final showSettings = section == _TabletSection.settings;
+    await navigator.push<void>(
+      MaterialPageRoute(
+        builder: (sectionContext) {
+          final strings = AppLocalizations.of(sectionContext)!;
+          return Scaffold(
+            appBar: AppBar(
+              title: Text(showSettings ? strings.settings : strings.contacts),
+              centerTitle: false,
+            ),
+            body: showSettings
+                ? const SettingsScreen(showTitle: false, tablet: true)
+                : Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 720),
+                      child: ContactsScreen(
+                        showTitle: false,
+                        onOpenChat: (chat) {
+                          if (!_showChatInPane(chat, activeUserId)) {
+                            return false;
+                          }
+                          Navigator.of(sectionContext).pop();
+                          return true;
+                        },
+                      ),
+                    ),
+                  ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _closeChatPane(String chatId) {
+    if (_openChat?.chat.id != chatId) return;
+    setState(() => _openChat = null);
+  }
+
   @override
   Widget build(BuildContext context) {
     // Account-scoped screens cache repositories, streams and other state in
@@ -233,73 +349,270 @@ class _MainScreenState extends State<MainScreen> {
     final activeUserId = context.select<AuthProvider, int?>(
       (auth) => auth.user?.id,
     );
-    final appearance = context.watch<AppearanceProvider>();
+    if (_openChat != null && _openChat?.userId != activeUserId) {
+      _openChat = null;
+      _viewingArchive = false;
+    }
+    final chat = _openChat?.chat;
+    final wide = TabletLayout.fits(MediaQuery.sizeOf(context));
+    final showCompactChat = !wide && chat != null;
 
     return Scaffold(
+      // The chat scaffold already keeps its composer above the keyboard.
+      resizeToAvoidBottomInset: chat == null,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      body: Stack(
-        children: [
-          // Анимация скольжения экранов
-          PageView(
-            key: ValueKey('account-pages-$activeUserId'),
-            controller: _pageController,
-            physics:
-                const NeverScrollableScrollPhysics(), // Блокируем свайп руками для точной синхронизации с панелью
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        left: wide,
+        right: wide,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final limit =
+                (width - 380).clamp(_minSidebarWidth, _maxSidebarWidth);
+            final sidebar =
+                wide ? _sidebarWidth.clamp(_minSidebarWidth, limit) : width;
+            return Stack(
+              children: [
+                PositionedDirectional(
+                  start: 0,
+                  width: sidebar,
+                  top: 0,
+                  bottom: 0,
+                  child: Offstage(
+                    offstage: showCompactChat,
+                    child: ExcludeFocus(
+                      excluding: showCompactChat,
+                      child: _withPaneWidth(
+                        context,
+                        sidebar,
+                        wide
+                            ? _buildTabletSidebar(activeUserId, chat?.id)
+                            : _buildMainPages(context, activeUserId, chat?.id),
+                      ),
+                    ),
+                  ),
+                ),
+                if (wide)
+                  PositionedDirectional(
+                    start: sidebar,
+                    top: 0,
+                    bottom: 0,
+                    width: 1,
+                    child: ColoredBox(color: context.xaneoDivider),
+                  ),
+                if (wide || chat != null)
+                  PositionedDirectional(
+                    key: const ValueKey('chat-pane'),
+                    start: wide ? sidebar + 1 : 0,
+                    end: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: _withPaneWidth(
+                      context,
+                      wide ? width - sidebar - 1 : width,
+                      chat == null
+                          ? const _EmptyChatPane()
+                          : ChatScreen(
+                              key: ValueKey((activeUserId, chat.id)),
+                              chat: chat,
+                              showBackButton: !wide,
+                              onClose: () => _closeChatPane(chat.id),
+                              onBack: wide && _viewingArchive
+                                  ? () =>
+                                      setState(() => _viewingArchive = false)
+                                  : null,
+                            ),
+                    ),
+                  ),
+                if (wide)
+                  PositionedDirectional(
+                    start: sidebar - 11,
+                    width: 23,
+                    top: 0,
+                    bottom: 0,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.resizeLeftRight,
+                      child: GestureDetector(
+                        key: const ValueKey('tablet-chat-divider'),
+                        behavior: HitTestBehavior.translucent,
+                        onHorizontalDragUpdate: (details) {
+                          final sign =
+                              Directionality.of(context) == TextDirection.rtl
+                                  ? -1
+                                  : 1;
+                          setState(() {
+                            _sidebarResized = true;
+                            _sidebarWidth =
+                                (_sidebarWidth.clamp(_minSidebarWidth, limit) +
+                                        details.delta.dx * sign)
+                                    .clamp(_minSidebarWidth, limit);
+                          });
+                        },
+                        onHorizontalDragEnd: (_) =>
+                            unawaited(_saveSidebarWidth()),
+                        child: Center(
+                          child: Container(
+                            width: 4,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: context.xaneoTextMuted,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _withPaneWidth(BuildContext context, double width, Widget child) {
+    final media = MediaQuery.of(context);
+    return MediaQuery(
+      data: media.copyWith(size: Size(width, media.size.height)),
+      child: child,
+    );
+  }
+
+  Widget _buildTabletSidebar(int? activeUserId, String? selectedChatId) {
+    bool openChat(ChatModel chat) => _showChatInPane(chat, activeUserId);
+    void closeArchive() => setState(() => _viewingArchive = false);
+    return Column(
+      key: ValueKey('tablet-sidebar-$activeUserId'),
+      children: [
+        Expanded(
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              ChatListScreen(key: ValueKey('chats-$activeUserId')),
-              ContactsScreen(key: ValueKey('contacts-$activeUserId')),
-              _SettingsScreen(key: ValueKey('settings-$activeUserId')),
+              Offstage(
+                offstage: _viewingArchive,
+                child: ExcludeFocus(
+                  excluding: _viewingArchive,
+                  child: ChatListScreen(
+                    selectedChatId: selectedChatId,
+                    onOpenChat: openChat,
+                    onChatRemoved: _closeChatPane,
+                    onOpenMenu: (anchor) =>
+                        _showTabletMenu(anchor, activeUserId),
+                    onOpenArchive: () => setState(() => _viewingArchive = true),
+                  ),
+                ),
+              ),
+              if (_viewingArchive)
+                PopScope(
+                  canPop: selectedChatId != null,
+                  onPopInvokedWithResult: (didPop, _) {
+                    if (!didPop && selectedChatId == null) closeArchive();
+                  },
+                  child: ArchivedChatsScreen(
+                    selectedChatId: selectedChatId,
+                    onOpenChat: openChat,
+                    onBack: closeArchive,
+                    onChatRemoved: _closeChatPane,
+                  ),
+                ),
             ],
           ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: _buildWideMediaBar(),
+        ),
+        if (_pendingUpdate case final update?)
+          CustomUpdateToast(
+            updateInfo: update,
+            onDismiss: () => setState(() => _pendingUpdate = null),
+          ),
+        const _TabletAccountTile(),
+      ],
+    );
+  }
+
+  Widget _buildMainPages(
+    BuildContext context,
+    int? activeUserId,
+    String? selectedChatId,
+  ) {
+    final appearance = context.watch<AppearanceProvider>();
+    bool openChat(ChatModel chat) => _showChatInPane(chat, activeUserId);
+
+    return Stack(
+      children: [
+        // Анимация скольжения экранов
+        PageView(
+          key: ValueKey('account-pages-$activeUserId'),
+          controller: _pageController,
+          physics:
+              const NeverScrollableScrollPhysics(), // Блокируем свайп руками для точной синхронизации с панелью
+          children: [
+            ChatListScreen(
+              key: ValueKey('chats-$activeUserId'),
+              selectedChatId: selectedChatId,
+              onOpenChat: openChat,
+              onChatRemoved: _closeChatPane,
+            ),
+            ContactsScreen(
+              key: ValueKey('contacts-$activeUserId'),
+              onOpenChat: openChat,
+            ),
+            SettingsScreen(key: ValueKey('settings-$activeUserId')),
+          ],
+        ),
+        Positioned(
+          left: 16,
+          right: 16,
+          bottom: 84, // Above the navigation bar
+          child: _buildWideMediaBar(),
+        ),
+        if (_pendingUpdate != null)
           Positioned(
             left: 16,
             right: 16,
-            bottom: 84, // Above the navigation bar
-            child: _buildWideMediaBar(),
-          ),
-          if (_pendingUpdate != null)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 84,
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: CustomUpdateToast(
-                  updateInfo: _pendingUpdate!,
-                  onDismiss: () {
-                    setState(() {
-                      _pendingUpdate = null;
-                    });
-                  },
-                ),
+            bottom: 84,
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: CustomUpdateToast(
+                updateInfo: _pendingUpdate!,
+                onDismiss: () {
+                  setState(() {
+                    _pendingUpdate = null;
+                  });
+                },
               ),
             ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: LiquidGlassNavBar(
-              selectedIndex: _currentIndex,
-              onDestinationSelected: (index) {
-                if (_currentIndex != index) {
-                  setState(() {
-                    _currentIndex = index;
-                  });
-                  if (appearance.animationsEnabled) {
-                    _pageController.animateToPage(
-                      index,
-                      duration: const Duration(milliseconds: 300),
-                      curve: Curves.easeOutCubic,
-                    );
-                  } else {
-                    _pageController.jumpToPage(index);
-                  }
-                }
-              },
-            ),
           ),
-        ],
-      ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: LiquidGlassNavBar(
+            selectedIndex: _currentIndex,
+            onDestinationSelected: (index) {
+              if (_currentIndex != index) {
+                setState(() {
+                  _currentIndex = index;
+                });
+                if (appearance.animationsEnabled) {
+                  _pageController.animateToPage(
+                    index,
+                    duration: const Duration(milliseconds: 300),
+                    curve: Curves.easeOutCubic,
+                  );
+                } else {
+                  _pageController.jumpToPage(index);
+                }
+              }
+            },
+          ),
+        ),
+      ],
     );
   }
 
@@ -335,413 +648,69 @@ class _MainScreenState extends State<MainScreen> {
   }
 }
 
-/// Экран настроек вынесен в отдельный StatelessWidget, чтобы:
-/// 1. Изолировать ребилды от _MainScreenState (AuthProvider, etc.).
-/// 2. Позволить PageView кешировать виджет между переключениями вкладок.
-class _SettingsScreen extends StatelessWidget {
-  const _SettingsScreen({super.key});
-
-  // ─── Кешированные декорации (создаются один раз) ───────────────────────────
-
-  BoxDecoration _cardDecoration(BuildContext context) => BoxDecoration(
-        color: context.xaneoSurface,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: context.xaneoDivider, width: 1.5),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black
-                .withValues(alpha: context.isDarkTheme ? 0.3 : 0.08),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      );
-
-  BoxDecoration _editButtonDecoration(BuildContext context) => BoxDecoration(
-        color: context.xaneoOverlay(0.07),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: context.xaneoDivider),
-      );
-
-  BoxDecoration _bioDecoration(BuildContext context) => BoxDecoration(
-        color: context.xaneoOverlay(0.04),
-        borderRadius: BorderRadius.circular(10),
-      );
-
-  BoxDecoration _sectionDecoration(BuildContext context) => BoxDecoration(
-        color: context.xaneoSurface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: context.xaneoDivider, width: 1.5),
-      );
-
-  BoxDecoration _iconBoxDecoration(BuildContext context) => BoxDecoration(
-        color: context.xaneoOverlay(0.08),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: context.xaneoDivider),
-      );
-
-  // ─── Build ─────────────────────────────────────────────────────────────────
+/// Содержимое плавающего медиа-бара. Вынесено в отдельный виджет, чтобы
+/// AnimatedSwitcher сохранял его целиком (со всеми последними значениями)
+/// во время анимации исчезновения.
+class _TabletAccountTile extends StatelessWidget {
+  const _TabletAccountTile();
 
   @override
   Widget build(BuildContext context) {
-    final user = context.select<AuthProvider, UserModel?>((auth) => auth.user);
-    final l10n = AppLocalizations.of(context);
-
+    final user = context.select((AuthProvider auth) => auth.user);
+    if (user == null) return const SizedBox.shrink();
+    final name = user.firstName?.trim();
+    final displayName = name == null || name.isEmpty ? user.username : name;
     return SafeArea(
-      child: ListView(
-        physics: const ClampingScrollPhysics(),
-        padding: const EdgeInsets.only(top: 24, bottom: 100),
-        children: [
-          if (user != null) ...[
-            _buildProfileCard(context, user),
-            const SizedBox(height: 24),
-          ],
-          _buildSection(context, (l10n?.akkaunt_38ac ?? 'Fallback'), [
-            _buildItem(
-              context,
-              icon: FontAwesomeIcons.userGroup,
-              title: AccountLocalizations.of(context).text('title'),
-              subtitle: AccountLocalizations.of(context).text('subtitle'),
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+        child: ChatGlassSurface(
+          radius: context.xaneoRadius(16),
+          child: Tooltip(
+            message: AccountLocalizations.of(context).text('title'),
+            child: InkWell(
               onTap: () => MobileAccountsModal.show(context),
-            ),
-            _buildItem(
-              context,
-              icon: FontAwesomeIcons.userPen,
-              title: (l10n?.lichnyeDannye_be85 ?? 'Fallback'),
-              subtitle: (l10n?.imyaNikneymOSebe_7a8d ?? 'Fallback'),
-              onTap: () => MobilePersonalModal.show(context),
-            ),
-            _buildItem(
-              context,
-              icon: FontAwesomeIcons.shieldHalved,
-              title: (l10n?.privatnost_0899 ?? 'Fallback'),
-              subtitle:
-                  (l10n?.zvonkiSoobscheniyaVidimostProfilya_f905 ?? 'Fallback'),
-              onTap: () => MobilePrivacyModal.show(context),
-            ),
-            _buildItem(
-              context,
-              icon: FontAwesomeIcons.lock,
-              title: (l10n?.bezopasnost_3677 ?? 'Fallback'),
-              subtitle: (l10n?.parolSessii2fa_de9e ?? 'Fallback'),
-              isLast: !FeatureFlags.xbSubscriptionEnabled,
-              onTap: () => MobileSecurityModal.show(context),
-            ),
-            if (FeatureFlags.xbSubscriptionEnabled)
-              _buildItem(
-              context,
-              icon: FontAwesomeIcons.star,
-              title: XbSubscriptionLocalizations.of(context)
-                  .text('messenger.premium.menuTitle'),
-              subtitle: XbSubscriptionLocalizations.of(context)
-                  .text('messenger.premium.menuSubtitle'),
-              isLast: true,
-              onTap: () => MobileXbSubscriptionModal.show(context),
-            ),
-          ]),
-          const SizedBox(height: 20),
-          _buildSection(context, (l10n?.prilozhenie_38aa ?? 'Fallback'), [
-            _buildItem(
-              context,
-              icon: FontAwesomeIcons.palette,
-              title: AppearanceStrings.of(context).get('themeSection'),
-              subtitle: AppearanceStrings.of(context).get('themeSectionDesc'),
-              onTap: () => MobileXnxThemeModal.show(context),
-            ),
-            _buildItem(
-              context,
-              icon: FontAwesomeIcons.commentDots,
-              title: AppearanceStrings.of(context).get('chatSection'),
-              subtitle: AppearanceStrings.of(context).get('chatSectionDesc'),
-              onTap: () => MobileAppearanceModal.show(context),
-            ),
-            _buildItem(
-              context,
-              icon: FontAwesomeIcons.bell,
-              title: (l10n?.uvedomleniya_d2ed ?? 'Fallback'),
-              subtitle: (l10n?.pushUvedomleniyaZvuki_9cc2 ?? 'Fallback'),
-              onTap: () => MobileAppearanceModal.show(context),
-            ),
-            Consumer<LocaleProvider>(
-              builder: (context, localeProvider, _) {
-                return _buildItem(
-                  context,
-                  icon: FontAwesomeIcons.language,
-                  title: (l10n?.yazykInterfeysa_b78b ?? 'Fallback'),
-                  subtitle: localeProvider.currentLanguageName,
-                  isLast: true,
-                  onTap: () => MobileLanguageModal.show(context),
-                );
-              },
-            ),
-          ]),
-          const SizedBox(height: 20),
-          _buildSection(context, (l10n?.oPrilozhenii_77b2 ?? 'Fallback'), [
-            _buildItem(
-              context,
-              icon: FontAwesomeIcons.circleInfo,
-              title: 'Xaneo Mobile',
-              subtitle: 'v${AppConfig.appVersion} (${AppConfig.buildNumber})',
-              isLast: true,
-              onTap: () => MobileAboutModal.show(context),
-            ),
-          ]),
-          const SizedBox(height: 28),
-          _buildLogoutButton(context),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProfileCard(BuildContext context, UserModel user) {
-    final displayName = user.firstName ?? user.username;
-    final hasBio = user.bio != null && user.bio!.trim().isNotEmpty;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18),
-      child: Container(
-        padding: const EdgeInsets.all(18),
-        decoration: _cardDecoration(context),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                // Аватарка (корректный парсинг фото, SVG и сгенерированных градиентов)
-                AvatarWidget(
-                  avatar: user.avatar,
-                  avatarGradient: user.avatarGradient,
-                  hasAvatar: user.avatar != null && user.avatar!.isNotEmpty,
-                  username: displayName,
-                  size: 64,
-                ),
-                const SizedBox(width: 16),
-                // Имя, @username и email
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        displayName,
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: context.xaneoTextPrimary,
-                          fontFamily: null,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '@${user.username}',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: context.xaneoTextSecondary,
-                          fontFamily: null,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        user.email,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: context.xaneoTextMuted,
-                          fontFamily: null,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            if (hasBio) ...[
-              const SizedBox(height: 14),
-              Container(
-                width: double.infinity,
+              child: Padding(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: _bioDecoration(context),
-                child: Text(
-                  user.bio!.trim(),
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontStyle: FontStyle.italic,
-                    color: context.xaneoTextSecondary,
-                    fontFamily: null,
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
-            // Кнопка Редактировать профиль
-            GestureDetector(
-              onTap: () => MobilePersonalModal.show(context),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                decoration: _editButtonDecoration(context),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    FaIcon(
-                      FontAwesomeIcons.penToSquare,
-                      size: 13,
-                      color: context.xaneoTextSecondary,
+                    AvatarWidget(
+                      avatar: user.avatar,
+                      avatarGradient: user.avatarGradient,
+                      hasAvatar: user.avatar?.isNotEmpty == true,
+                      username: displayName,
+                      size: 36,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          Text(
+                            '@${user.username}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: context.xaneoTextSecondary,
+                                    ),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      (AppLocalizations.of(context)?.redaktirovatProfil_56ad ??
-                          'Fallback'),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: context.xaneoTextPrimary,
-                        fontFamily: null,
-                      ),
-                    ),
+                    Icon(Icons.unfold_more_rounded,
+                        size: 18, color: context.xaneoTextSecondary),
                   ],
                 ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSection(
-    BuildContext context,
-    String title,
-    List<Widget> children,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 22, bottom: 8),
-          child: Text(
-            title,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: context.xaneoTextMuted,
-              fontFamily: null,
-              letterSpacing: 1.3,
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          // Убран ClipRRect — он создаёт saveLayer каждый кадр.
-          // Скругление обеспечивает borderRadius в декорации контейнера.
-          child: Container(
-            decoration: _sectionDecoration(context),
-            child: Column(children: children),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildItem(
-    BuildContext context, {
-    required dynamic icon,
-    required String title,
-    String? subtitle,
-    bool isLast = false,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: isLast
-            ? const BorderRadius.vertical(bottom: Radius.circular(20))
-            : BorderRadius.zero,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: _iconBoxDecoration(context),
-                child: Center(
-                  child:
-                      FaIcon(icon, color: context.xaneoTextPrimary, size: 15),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: context.xaneoTextPrimary,
-                        fontFamily: null,
-                      ),
-                    ),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: context.xaneoTextMuted,
-                          fontFamily: null,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              FaIcon(
-                FontAwesomeIcons.chevronRight,
-                color: context.xaneoTextMuted,
-                size: 12,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLogoutButton(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: GestureDetector(
-        onTap: () async {
-          await context.read<AuthProvider>().logout();
-          if (context.mounted) {
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: (_) => const LoginScreen()),
-            );
-          }
-        },
-        child: SizedBox(
-          width: double.infinity,
-          height: 48,
-          child: Center(
-            child: Text(
-              (AppLocalizations.of(context)?.vyytiIzAkkaunta_6d41 ??
-                  'Fallback'),
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-                color: Color(0xFF888888),
-                fontFamily: null,
               ),
             ),
           ),
@@ -751,9 +720,40 @@ class _SettingsScreen extends StatelessWidget {
   }
 }
 
-/// Содержимое плавающего медиа-бара. Вынесено в отдельный виджет, чтобы
-/// AnimatedSwitcher сохранял его целиком (со всеми последними значениями)
-/// во время анимации исчезновения.
+class _EmptyChatPane extends StatelessWidget {
+  const _EmptyChatPane();
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const ChatBackdrop(),
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.chat_bubble_outline_rounded,
+                    size: 40, color: context.xaneoTextMuted),
+                const SizedBox(height: 12),
+                Text(
+                  AppLocalizations.of(context)!.selectChatToStart,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: context.xaneoTextSecondary,
+                      ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _MediaBarContent extends StatelessWidget {
   const _MediaBarContent({super.key});
 
@@ -761,6 +761,7 @@ class _MediaBarContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final playbackProvider = context.watch<PlaybackProvider>();
     final isPlaying = playbackProvider.isPlaying;
+    final isLoading = playbackProvider.isLoading;
     final title = playbackProvider.title.isEmpty
         ? (AppLocalizations.of(context)?.audiozapis_867d ?? 'Аудиозапись')
         : playbackProvider.title;
@@ -779,7 +780,9 @@ class _MediaBarContent extends StatelessWidget {
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: isPlaying ? playbackProvider.pause : playbackProvider.resume,
+            onTap: isPlaying || isLoading
+                ? playbackProvider.pause
+                : playbackProvider.resume,
             child: SizedBox(
               width: 36,
               height: 36,
@@ -795,13 +798,24 @@ class _MediaBarContent extends StatelessWidget {
                     ColoredBox(
                       color: Colors.black.withValues(alpha: 0.28),
                     ),
-                    Icon(
-                      isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                      color: context.xaneoTextPrimary,
-                      size: 24,
-                    ),
+                    if (isLoading)
+                      Center(
+                        child: SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: context.xaneoTextPrimary,
+                          ),
+                        ),
+                      )
+                    else
+                      Icon(
+                        isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        color: context.xaneoTextPrimary,
+                        size: 24,
+                      ),
                   ],
                 ),
               ),

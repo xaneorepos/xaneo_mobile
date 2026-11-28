@@ -2,12 +2,20 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:drift/drift.dart';
 import '../../models/chat/chat_model.dart';
+import '../../models/chat/structured_message_delivery.dart';
 import '../database/app_database.dart';
 
 class LocalChatRepository {
   final AppDatabase _db;
   final String? userId;
   final String? storageScope;
+  final _settingsQueue = <String, Future<void>>{};
+  final _settingsRevisions = <String, int>{};
+  final _archiveActions = <String, Object>{};
+  final _readThroughByChat = <String, DateTime>{};
+  int _settingsRevision = 0;
+
+  int get chatSettingsRevision => _settingsRevision;
 
   LocalChatRepository(this._db, {this.userId, this.storageScope});
 
@@ -46,18 +54,110 @@ class LocalChatRepository {
             }).toList());
   }
 
-  /// Обновление статуса архивации чата
-  Future<void> updateArchiveStatus(String serverChatId, bool isArchived) async {
-    final existing = await (_db.select(_db.chats)
-          ..where((c) => c.serverChatId.equals(serverChatId)))
-        .getSingleOrNull();
-    if (existing != null) {
-      await (_db.update(_db.chats)..where((c) => c.id.equals(existing.id)))
-          .write(ChatsCompanion(
-        isArchived: Value(isArchived),
-        archivedAt: Value(isArchived ? DateTime.now() : null),
-      ));
-    }
+  Future<T> _queueChatSettings<T>(
+    String id,
+    Future<T> Function() operation,
+  ) {
+    final previous = _settingsQueue[id] ?? Future<void>.value();
+    _settingsRevisions[id] = ++_settingsRevision;
+    final result = previous.then((_) => operation());
+    late final Future<void> tail;
+    tail = result
+        .then<void>((_) {}, onError: (Object _, StackTrace __) {})
+        .whenComplete(() {
+      // Snapshots fetched while a request was pending can still be stale
+      // when they reach SQLite after the request completes.
+      _settingsRevisions[id] = ++_settingsRevision;
+      if (identical(_settingsQueue[id], tail)) _settingsQueue.remove(id);
+    });
+    _settingsQueue[id] = tail;
+    return result;
+  }
+
+  Future<bool> setChatArchived(
+    String id,
+    bool archived, {
+    required Future<bool> Function(bool) sync,
+    void Function(Future<bool> Function() undo)? onLocalCommit,
+    bool optimistic = true,
+  }) =>
+      _setChatArchived(id, archived,
+          sync: sync, onLocalCommit: onLocalCommit, optimistic: optimistic);
+
+  Future<bool> _setChatArchived(
+    String id,
+    bool archived, {
+    required Future<bool> Function(bool) sync,
+    void Function(Future<bool> Function() undo)? onLocalCommit,
+    bool optimistic = true,
+    Object? expectedAction,
+  }) =>
+      _queueChatSettings(id, () async {
+        if (expectedAction != null && _archiveActions[id] != expectedAction) {
+          return true;
+        }
+        final action = Object();
+        if (!optimistic && !await sync(archived)) return false;
+        final previous = await _db.transaction(() async {
+          final row = await _findChat(id);
+          if (row == null || row.isArchived == archived) return row;
+          await _writeArchive(row, archived, archived ? DateTime.now() : null,
+              pinned: archived ? false : null, muted: archived ? true : null);
+          return row;
+        });
+        if (previous == null || previous.isArchived == archived) return true;
+
+        // The toast belongs to this particular mutation, even if it stays
+        // visible while another screen issues a newer archive request.
+        if (onLocalCommit == null) {
+          _archiveActions.remove(id);
+        } else {
+          _archiveActions[id] = action;
+        }
+        if (!optimistic) return true;
+
+        var success = false;
+        try {
+          onLocalCommit?.call(() => _setChatArchived(id, !archived,
+              sync: sync, expectedAction: action));
+          success = await sync(archived);
+          return success;
+        } finally {
+          if (!success) {
+            _archiveActions.remove(id);
+            await _db.transaction(() async {
+              final row = await _findChat(id);
+              if (row == null || row.id != previous.id) return;
+              final settings = _readChatMetadata(previous.otherUserJson);
+              await _writeArchive(
+                row,
+                previous.isArchived,
+                previous.archivedAt,
+                pinned: archived ? settings['_chat_is_pinned'] == true : null,
+                muted: archived ? settings['_chat_is_muted'] == true : null,
+              );
+            });
+          }
+        }
+      });
+
+  Future<Chat?> _findChat(String id) =>
+      (_db.select(_db.chats)..where((chat) => chat.serverChatId.equals(id)))
+          .getSingleOrNull();
+
+  Future<void> _writeArchive(
+    Chat row,
+    bool archived,
+    DateTime? archivedAt, {
+    bool? pinned,
+    bool? muted,
+  }) async {
+    await (_db.update(_db.chats)..where((chat) => chat.id.equals(row.id)))
+        .write(ChatsCompanion(
+      isArchived: Value(archived),
+      archivedAt: Value(archivedAt),
+      otherUserJson: _settingsMetadata(row, isPinned: pinned, isMuted: muted),
+    ));
   }
 
   /// Получение сообщений конкретного чата в виде потока
@@ -131,6 +231,8 @@ class LocalChatRepository {
           .getSingleOrNull();
       if (chat == null) return 0;
 
+      _archiveActions.remove(serverChatId);
+      _readThroughByChat.remove(serverChatId);
       await (_db.delete(_db.messages)
             ..where((message) => message.chatId.equals(chat.id)))
           .go();
@@ -145,31 +247,44 @@ class LocalChatRepository {
         .go();
   }
 
-  Future<void> updateChatSettings(
+  Future<bool> setChatSettings(
     String serverChatId, {
     bool? isPinned,
     bool? isMuted,
-  }) async {
-    final row = await (_db.select(_db.chats)
-          ..where((chat) => chat.serverChatId.equals(serverChatId)))
-        .getSingleOrNull();
-    if (row == null) return;
+    required Future<bool> Function() sync,
+  }) =>
+      _queueChatSettings(serverChatId, () async {
+        if (!await sync()) return false;
+        await _db.transaction(() async {
+          final row = await _findChat(serverChatId);
+          if (row == null) return;
+          await (_db.update(_db.chats)..where((chat) => chat.id.equals(row.id)))
+              .write(ChatsCompanion(
+            otherUserJson:
+                _settingsMetadata(row, isPinned: isPinned, isMuted: isMuted),
+          ));
+        });
+        return true;
+      });
 
-    final metadata = <String, dynamic>{};
-    final rawMetadata = row.otherUserJson;
+  Map<String, dynamic> _readChatMetadata(String? rawMetadata) {
     if (rawMetadata != null && rawMetadata.isNotEmpty) {
       try {
         final decoded = jsonDecode(rawMetadata);
         if (decoded is Map) {
-          metadata.addAll(Map<String, dynamic>.from(decoded));
+          return Map<String, dynamic>.from(decoded);
         }
       } catch (_) {}
     }
+    return {};
+  }
+
+  Value<String?> _settingsMetadata(Chat row, {bool? isPinned, bool? isMuted}) {
+    if (isPinned == null && isMuted == null) return const Value.absent();
+    final metadata = _readChatMetadata(row.otherUserJson);
     if (isPinned != null) metadata['_chat_is_pinned'] = isPinned;
     if (isMuted != null) metadata['_chat_is_muted'] = isMuted;
-
-    await (_db.update(_db.chats)..where((chat) => chat.id.equals(row.id)))
-        .write(ChatsCompanion(otherUserJson: Value(jsonEncode(metadata))));
+    return Value(jsonEncode(metadata));
   }
 
   Future<void> clearHistoryByServerChatId(String serverChatId) async {
@@ -201,8 +316,14 @@ class LocalChatRepository {
 
   /// Обновление существующего pending-сообщения данными сервера
   /// без пересоздания локальной записи.
-  Future<int> updateMessageServerId(String tempServerId, String newServerId,
-      {String? fileUrl, String? messageType, DateTime? timestamp}) {
+  Future<int> updateMessageServerId(
+    String tempServerId,
+    String newServerId, {
+    String? fileUrl,
+    String? messageType,
+    DateTime? timestamp,
+    Value<String?> messageData = const Value.absent(),
+  }) {
     return (_db.update(_db.messages)
           ..where((m) => m.serverMessageId.equals(tempServerId)))
         .write(MessagesCompanion(
@@ -211,6 +332,7 @@ class LocalChatRepository {
       messageType:
           messageType != null ? Value(messageType) : const Value.absent(),
       timestamp: timestamp != null ? Value(timestamp) : const Value.absent(),
+      messageData: messageData,
     ));
   }
 
@@ -228,7 +350,10 @@ class LocalChatRepository {
   /// В отличие от [saveChatsBatch], удаляет локальные чаты, которых больше нет
   /// в серверном списке. Сообщения удаляются первыми, чтобы не оставлять
   /// сиротские строки и не нарушать foreign key constraint.
-  Future<void> syncChatsSnapshot(List<ChatModel> chatModels) async {
+  Future<void> syncChatsSnapshot(
+    List<ChatModel> chatModels, {
+    int? settingsRevision,
+  }) async {
     final snapshotById = <String, ChatModel>{
       for (final chat in chatModels)
         if (chat.id.isNotEmpty) chat.id: chat,
@@ -236,7 +361,8 @@ class LocalChatRepository {
 
     await _db.transaction(() async {
       for (final chat in snapshotById.values) {
-        await _upsertChat(chat, authoritative: true);
+        await _upsertChat(chat,
+            authoritative: true, settingsRevision: settingsRevision);
       }
 
       final localChats = await _db.select(_db.chats).get();
@@ -245,6 +371,9 @@ class LocalChatRepository {
           .toList();
 
       for (final staleChat in staleChats) {
+        if (_hasNewerSettings(staleChat.serverChatId, settingsRevision)) {
+          continue;
+        }
         final countExpr = _db.messages.id.count();
         final row = await (_db.selectOnly(_db.messages)
               ..addColumns([countExpr])
@@ -255,10 +384,14 @@ class LocalChatRepository {
           // Не удаляем чат, если в локальной базе уже есть отправленные/полученные сообщения
           continue;
         }
-
         await (_db.delete(_db.messages)
               ..where((message) => message.chatId.equals(staleChat.id)))
             .go();
+        if (_hasNewerSettings(staleChat.serverChatId, settingsRevision)) {
+          continue;
+        }
+        _archiveActions.remove(staleChat.serverChatId);
+        _readThroughByChat.remove(staleChat.serverChatId);
         await (_db.delete(_db.chats)
               ..where((chat) => chat.id.equals(staleChat.id)))
             .go();
@@ -266,9 +399,9 @@ class LocalChatRepository {
     });
   }
 
-  /// Сохранение или обновление одного чата
+  /// Обновляет данные чата от локального события, сохраняя актуальные настройки.
   Future<int> saveChat(ChatModel chatModel) {
-    return _upsertChat(chatModel);
+    return _db.transaction(() => _upsertChat(chatModel, keepSettings: true));
   }
 
   /// Сохранение сообщения
@@ -280,6 +413,37 @@ class LocalChatRepository {
             target: [_db.messages.serverMessageId],
           ),
         );
+  }
+
+  /// Replaces a pending poll or to-do with its server row. If history or the
+  /// socket has already written the server row, only remove the local duplicate.
+  Future<bool> confirmPendingStructuredMessage(
+    String pendingId,
+    MessagesCompanion confirmed, {
+    required bool keepPendingText,
+  }) {
+    return _db.transaction(() async {
+      final pending = await (_db.select(_db.messages)
+            ..where((m) =>
+                m.serverMessageId.equals(pendingId) &
+                m.chatId.equals(confirmed.chatId.value) &
+                m.messageType.equals(confirmed.messageType.value!)))
+          .getSingleOrNull();
+      if (pending == null) return false;
+
+      final existing =
+          await getMessagesByServerIds([confirmed.serverMessageId.value]);
+      if (existing.isNotEmpty) {
+        await deleteMessageByServerId(pendingId);
+      } else {
+        final update = keepPendingText
+            ? confirmed.copyWith(textContent: Value(pending.textContent))
+            : confirmed;
+        await (_db.update(_db.messages)..where((m) => m.id.equals(pending.id)))
+            .write(update);
+      }
+      return true;
+    });
   }
 
   /// Пакетное сохранение сообщений (полезно при загрузке истории)
@@ -363,12 +527,16 @@ class LocalChatRepository {
     }
   }
 
-  /// Получение количества сообщений в чате по его локальному числовому ID
+  /// Count cached messages for server history pagination.
   Future<int> getMessageCount(int chatId) async {
     final countExpr = _db.messages.id.count();
     final query = _db.selectOnly(_db.messages)
       ..addColumns([countExpr])
-      ..where(_db.messages.chatId.equals(chatId));
+      ..where(_db.messages.chatId.equals(chatId) &
+          _db.messages.serverMessageId
+              .substr(1, pendingStructuredMessagePrefix.length)
+              .equals(pendingStructuredMessagePrefix)
+              .not());
     final row = await query.getSingle();
     return row.read(countExpr) ?? 0;
   }
@@ -450,6 +618,26 @@ class LocalChatRepository {
         .getSingleOrNull();
   }
 
+  Future<void> updateStructuredMessage(
+    String messageId, {
+    required int chatId,
+    String? expectedContent,
+    required MessagesCompanion? Function(Message) update,
+  }) {
+    return _db.transaction(() async {
+      final message = await getMessageByMessageId(messageId);
+      if (message == null ||
+          message.chatId != chatId ||
+          (expectedContent != null && message.textContent != expectedContent)) {
+        return;
+      }
+      final changes = update(message);
+      if (changes == null) return;
+      await (_db.update(_db.messages)..where((m) => m.id.equals(message.id)))
+          .write(changes);
+    });
+  }
+
   /// Обновление сообщения (например, статуса To-Do или голосов в опросе)
   Future<void> updateMessageCompanion(MessagesCompanion companion) async {
     if (companion.id.present) {
@@ -462,6 +650,34 @@ class LocalChatRepository {
             ..where((m) => m.serverMessageId.equals(serverId)))
           .write(companion);
     }
+  }
+
+  Future<void> markChatRead(String serverChatId,
+      {List<String> ownSenderIds = const []}) {
+    final openedAt = DateTime.now();
+    return _db.transaction(() async {
+      final chat = await _findChat(serverChatId);
+      if (chat == null) return;
+      final lastMessageTime = chat.lastMessageTime;
+      final readThrough =
+          lastMessageTime != null && lastMessageTime.isAfter(openedAt)
+              ? lastMessageTime
+              : openedAt;
+      final previous = _readThroughByChat[serverChatId];
+      if (previous == null || previous.isBefore(readThrough)) {
+        _readThroughByChat[serverChatId] = readThrough;
+      }
+      if (chat.unreadCount != 0) {
+        await (_db.update(_db.chats)..where((c) => c.id.equals(chat.id)))
+            .write(const ChatsCompanion(unreadCount: Value(0)));
+      }
+      final incoming = _db.update(_db.messages)
+        ..where((m) => m.chatId.equals(chat.id) & m.isRead.equals(false));
+      if (ownSenderIds.isNotEmpty) {
+        incoming.where((m) => m.senderId.isNotIn(ownSenderIds));
+      }
+      await incoming.write(const MessagesCompanion(isRead: Value(true)));
+    });
   }
 
   /// Отметить сообщения в локальной базе данных как прочитанные
@@ -520,12 +736,18 @@ class LocalChatRepository {
     );
   }
 
-  ChatsCompanion _mapModelToCompanion(ChatModel model) {
+  ChatsCompanion _mapModelToCompanion(ChatModel model,
+      {Chat? keepSettingsFrom}) {
     Map<String, dynamic> otherUserMap =
         Map<String, dynamic>.from(model.otherUser ?? {});
     otherUserMap['group_calls_enabled'] = model.groupCallsEnabled;
     otherUserMap['_chat_is_pinned'] = model.isPinned;
     otherUserMap['_chat_is_muted'] = model.isMuted;
+    if (keepSettingsFrom != null) {
+      final settings = _readChatMetadata(keepSettingsFrom.otherUserJson);
+      otherUserMap['_chat_is_pinned'] = settings['_chat_is_pinned'] == true;
+      otherUserMap['_chat_is_muted'] = settings['_chat_is_muted'] == true;
+    }
     final otherUserJson = jsonEncode(otherUserMap);
 
     return ChatsCompanion(
@@ -542,8 +764,10 @@ class LocalChatRepository {
       isFavorites: Value(model.isFavorites),
       otherUserJson: Value(otherUserJson),
       isEncrypted: Value(model.isEncrypted),
-      isArchived: Value(model.isArchived),
-      archivedAt: Value(model.archivedAt),
+      isArchived: Value(keepSettingsFrom?.isArchived ?? model.isArchived),
+      archivedAt: Value(keepSettingsFrom == null
+          ? model.archivedAt
+          : keepSettingsFrom.archivedAt),
       lastMessageType: Value(model.lastMessageType),
     );
   }
@@ -551,25 +775,44 @@ class LocalChatRepository {
   Future<int> _upsertChat(
     ChatModel incoming, {
     bool authoritative = false,
+    bool keepSettings = false,
+    int? settingsRevision,
   }) async {
-    final existing = await (_db.select(_db.chats)
-          ..where((c) => c.serverChatId.equals(incoming.id)))
-        .getSingleOrNull();
+    final existing = await _findChat(incoming.id);
 
     final existingModel = existing == null ? null : _mapChatToModel(existing);
-    final merged = existingModel == null
+    var merged = existingModel == null
         ? incoming
         : authoritative
             ? _mergeAuthoritativeSnapshot(existingModel, incoming)
             : _mergeChat(existingModel, incoming);
 
+    final readThrough = _readThroughByChat[incoming.id];
+    final lastMessageTime = merged.lastMessageTime;
+    // A delayed chat-list snapshot can still count messages already opened here.
+    if (merged.unreadCount > 0 &&
+        readThrough != null &&
+        (lastMessageTime == null || !lastMessageTime.isAfter(readThrough))) {
+      merged = merged.copyWith(unreadCount: 0);
+    }
+
     if (existing == null) {
       return _db.into(_db.chats).insert(_mapModelToCompanion(merged));
     }
 
+    final preserveSettings =
+        keepSettings || _hasNewerSettings(incoming.id, settingsRevision);
+    if (!preserveSettings && existing.isArchived != merged.isArchived) {
+      _archiveActions.remove(incoming.id);
+    }
     return (_db.update(_db.chats)..where((c) => c.id.equals(existing.id)))
-        .write(_mapModelToCompanion(merged));
+        .write(_mapModelToCompanion(merged,
+            keepSettingsFrom: preserveSettings ? existing : null));
   }
+
+  bool _hasNewerSettings(String id, int? revision) =>
+      _settingsQueue.containsKey(id) ||
+      (revision != null && (_settingsRevisions[id] ?? 0) > revision);
 
   ChatModel _mergeAuthoritativeSnapshot(
     ChatModel existing,

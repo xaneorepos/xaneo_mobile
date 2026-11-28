@@ -4,13 +4,13 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import '../services/audio/audio_track_cache.dart';
 import '../services/audio/media_artwork_service.dart';
 import '../services/audio/xaneo_audio_handler.dart';
 import '../services/auth/token_storage.dart';
+import '../utils/ssl_helper.dart';
 
 class PlaybackItem {
   final String url;
@@ -48,6 +48,7 @@ class PlaybackProvider extends ChangeNotifier {
   StreamSubscription? _durationSub;
   StreamSubscription? _currentIndexSub;
   StreamSubscription? _playbackEventSub;
+  StreamSubscription<PlayerException>? _playerErrorSub;
   StreamSubscription? _loopModeSub;
   StreamSubscription? _shuffleModeSub;
 
@@ -58,8 +59,16 @@ class PlaybackProvider extends ChangeNotifier {
   bool _isPlaying = false;
   bool _isInitialized = false;
   Duration _position = Duration.zero;
+  Duration _confirmedPosition = Duration.zero;
   Duration _duration = Duration.zero;
   bool _isLoading = false;
+  bool _isBuffering = false;
+  bool _resumeAfterLoad = true;
+  bool _needsReload = false;
+  bool _retriedTrack = false;
+  PlaybackItem? _activeAudioItem;
+  Timer? _bufferTimeout;
+  int _seekRequest = 0;
   final Map<String, double> _downloadProgressByUrl = <String, double>{};
   bool _isSeeking = false;
   bool _isVideo = false;
@@ -83,7 +92,7 @@ class PlaybackProvider extends ChangeNotifier {
   bool get isInitialized => _isInitialized;
   Duration get position => _position;
   Duration get duration => _duration;
-  bool get isLoading => _isLoading;
+  bool get isLoading => _isLoading || _isBuffering;
   double downloadProgressFor(String url) =>
       (_downloadProgressByUrl[_stableCacheKey(url)] ?? 0.0)
           .clamp(0.0, 1.0)
@@ -118,6 +127,25 @@ class PlaybackProvider extends ChangeNotifier {
 
   List<PlaybackItem> _playlist = [];
   int _currentIndex = -1;
+  List<PlaybackItem>? _loadedPlaylist;
+  int _selection = 0;
+  bool _disposed = false;
+  Future<void> _playerCommands = Future<void>.value();
+
+  bool _isCurrentSelection(int selection) =>
+      !_disposed && selection == _selection;
+
+  Future<void> _runPlayerCommand(
+    int selection,
+    Future<void> Function() command,
+  ) {
+    final result = _playerCommands.then((_) async {
+      if (_isCurrentSelection(selection)) await command();
+    });
+    _playerCommands =
+        result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
 
   List<String> _queue = [];
   int _queueIndex = -1;
@@ -141,68 +169,64 @@ class PlaybackProvider extends ChangeNotifier {
 
   void _initializePlayerSubscriptions() {
     _playbackEventSub = _player.playbackEventStream.listen(
-      (event) {},
-      onError: (Object e, StackTrace stack) {
-        debugPrint('❌ [PlaybackEventStream Error] $e');
-        debugPrint('❌ [Error Type]: ${e.runtimeType}');
-        if (e is PlayerException) {
-          debugPrint(
-              '❌ [PlayerException]: code=${e.code}, message="${e.message}"');
-        }
-        if (e is PlatformException) {
-          debugPrint(
-              '❌ [PlatformException]: code=${e.code}, message="${e.message}", details=${e.details}');
-        }
-        debugPrint('❌ [StackTrace]:\n$stack');
-      },
+      (_) {},
+      onError: (Object error, StackTrace stack) => _onAudioError(error),
     );
+    _playerErrorSub = _player.errorStream.listen(_onAudioError);
 
     _playerStateSub = _player.playerStateStream.listen((state) {
-      _isPlaying = state.playing;
-      if (state.playing && _playerControlsDismissed) {
-        _playerControlsDismissed = false;
+      if (_isLoading || _isVideo || _currentAudioUrl == null || _needsReload) {
+        return;
       }
-
+      _syncAudioState(state);
+      if (_isPlaying && !_isSeeking) _resumeAfterLoad = true;
       if (state.processingState == ProcessingState.completed) {
-        _isPlaying = false;
-        _position = Duration.zero;
-        if (_loopMode == LoopMode.one) {
-          _restartFrom(Duration.zero);
-        } else if (_isShuffle && _playlist.length > 1) {
-          final nextIndices = List<int>.generate(_playlist.length, (i) => i)
-            ..remove(_currentIndex);
-          nextIndices.shuffle();
-          if (nextIndices.isNotEmpty) {
-            playItemAtIndex(nextIndices.first);
-          }
-        } else if (hasNext) {
-          playNext();
-        } else if (_loopMode == LoopMode.all && _playlist.isNotEmpty) {
-          playItemAtIndex(0);
+        if (_duration > Duration.zero) _position = _duration;
+        if (state.playing && !_isSeeking) {
+          unawaited(_completeTrack(_selection));
         }
       }
       notifyListeners();
     });
 
     _currentIndexSub = _player.currentIndexStream.listen((index) {
-      if (index != null && index >= 0 && index < _playlist.length) {
-        if (_currentIndex != index) {
-          _currentIndex = index;
-          final item = _playlist[index];
-          _currentAudioUrl = item.url;
-          _title = item.title;
-          _subtitle = item.subtitle;
-          _currentArtUri = item.artUri;
-          if (item.duration != null && item.duration! > Duration.zero) {
-            _duration = item.duration!;
-          }
-          notifyListeners();
-        }
+      final loaded = _loadedPlaylist;
+      if (_isLoading ||
+          loaded == null ||
+          !_samePlaylist(loaded, _playlist) ||
+          index == null ||
+          index < 0 ||
+          index >= loaded.length ||
+          index == _currentIndex) {
+        return;
       }
+      final item = loaded[index];
+      _activeAudioItem = item;
+      _retriedTrack = false;
+      _isSeeking = false;
+      _seekRequest++;
+      _seekTargetPosition = null;
+      _seekCompletedAt = null;
+      _currentIndex = index;
+      _currentAudioUrl = item.url;
+      _title = item.title;
+      _subtitle = item.subtitle;
+      _currentArtUri = item.artUri;
+      _position = Duration.zero;
+      _confirmedPosition = Duration.zero;
+      _duration = item.duration ?? Duration.zero;
+      notifyListeners();
+      if (_player.playing) _cachePlayingTrack(item);
     });
 
     _positionSub = _player.positionStream.listen((pos) {
-      if (_isSeeking) return;
+      if (_isSeeking ||
+          _isLoading ||
+          _isVideo ||
+          _needsReload ||
+          _currentAudioUrl == null) {
+        return;
+      }
 
       if (_seekTargetPosition != null && _seekCompletedAt != null) {
         final elapsed = DateTime.now().difference(_seekCompletedAt!);
@@ -217,11 +241,17 @@ class PlaybackProvider extends ChangeNotifier {
         }
       }
 
+      if (_player.processingState == ProcessingState.completed &&
+          _duration > Duration.zero) {
+        return;
+      }
+      _confirmedPosition = pos;
       _position = pos;
       notifyListeners();
     });
 
     _durationSub = _player.durationStream.listen((dur) {
+      if (_isLoading || _isVideo || _currentAudioUrl == null) return;
       if (dur != null && dur > Duration.zero && dur != _duration) {
         _duration = dur;
         notifyListeners();
@@ -246,9 +276,31 @@ class PlaybackProvider extends ChangeNotifier {
     _queueIndex = startIndex;
   }
 
-  Future<String> _ensureLocalFile(PlaybackItem item) async {
+  final Map<String, Future<String>> _audioDownloads = {};
+
+  Future<String> _ensureLocalFile(
+    PlaybackItem item, {
+    bool download = true,
+  }) {
+    if (!download || !item.url.startsWith('http')) {
+      return _resolveLocalFile(item, download: download);
+    }
+    final key = _stableCacheKey(item.url);
+    return _audioDownloads.putIfAbsent(
+      key,
+      () => _resolveLocalFile(item, download: true).whenComplete(() {
+        _audioDownloads.remove(key);
+      }),
+    );
+  }
+
+  Future<String> _resolveLocalFile(
+    PlaybackItem item, {
+    required bool download,
+  }) async {
     final metadata = _cacheMetadata(item);
     await _saveMetadata(metadata);
+    File? partialDownload;
     try {
       if (!item.url.startsWith('http')) {
         final localFile = File(item.url);
@@ -296,7 +348,7 @@ class PlaybackProvider extends ChangeNotifier {
           ? safeName.substring(safeName.length - 50)
           : safeName;
       final localFilePath =
-          '${tempDir.path}/audio_${baseUrl.hashCode}_$shortName$ext';
+          '${tempDir.path}/audio_${metadata.sourceUrl.hashCode}_$shortName$ext';
       final file = File(localFilePath);
 
       if (await file.exists() && await file.length() > 0) {
@@ -306,6 +358,8 @@ class PlaybackProvider extends ChangeNotifier {
             '📁 [Audio Cache] Found file (${await file.length()} bytes): $localFilePath');
         return localFilePath;
       }
+
+      if (!download) return item.url;
 
       final freshToken = await TokenStorage().getAccessToken();
       Uri targetUri = Uri.parse(item.url);
@@ -332,9 +386,10 @@ class PlaybackProvider extends ChangeNotifier {
         return client;
       };
 
+      partialDownload = File('$localFilePath.part');
       final response = await dio.download(
         downloadUrl,
-        localFilePath,
+        partialDownload.path,
         options: Options(
           headers: freshToken != null && freshToken.isNotEmpty
               ? {'Authorization': 'Bearer $freshToken'}
@@ -351,7 +406,11 @@ class PlaybackProvider extends ChangeNotifier {
       );
 
       final statusCode = response.statusCode ?? 0;
-      if (statusCode >= 200 && statusCode < 300 && await file.exists()) {
+      if (statusCode >= 200 &&
+          statusCode < 300 &&
+          await partialDownload.length() > 0) {
+        await partialDownload.rename(localFilePath);
+        partialDownload = null;
         _setDownloadProgress(item.url, 1.0);
         await _trackCache?.storeFile(metadata, file);
         debugPrint(
@@ -365,12 +424,19 @@ class PlaybackProvider extends ChangeNotifier {
           '$e\n$stack',
         );
       }
+    } finally {
+      if (partialDownload != null) {
+        try {
+          if (await partialDownload.exists()) await partialDownload.delete();
+        } catch (_) {}
+      }
     }
 
     return item.url;
   }
 
   void _setDownloadProgress(String url, double progress) {
+    if (_disposed) return;
     final cacheKey = _stableCacheKey(url);
     final normalized = progress.clamp(0.0, 1.0).toDouble();
     final previous = _downloadProgressByUrl[cacheKey];
@@ -411,33 +477,268 @@ class PlaybackProvider extends ChangeNotifier {
     }
   }
 
-  Future<MediaItem> _createMediaItem(PlaybackItem item) async => MediaItem(
+  MediaItem _mediaItem(PlaybackItem item, {Uri? artwork}) => MediaItem(
         id: item.url,
         album: item.subtitle.isNotEmpty ? item.subtitle : 'Xaneo Music',
         title: item.title.isNotEmpty ? item.title : 'Аудиозапись',
         artist: item.subtitle.isNotEmpty ? item.subtitle : 'Xaneo',
-        duration: item.duration != null && item.duration! > Duration.zero
-            ? item.duration
-            : null,
-        artUri: await MediaArtworkService.instance.artworkFor(
-          trackId: item.url,
-          title: item.title,
-          source: item.artUri,
-        ),
+        duration: item.duration,
+        artUri: artwork ?? item.artUri,
       );
 
-  Future<AudioSource> _createAudioSource(PlaybackItem item) async {
-    final mediaItem = await _createMediaItem(item);
-
-    final localPath = await _ensureLocalFile(item);
-    if (!localPath.startsWith('http')) {
-      final file = File(localPath);
-      if (await file.exists()) {
-        return AudioSource.file(localPath, tag: mediaItem);
-      }
+  Future<AudioSource> _createAudioSource(
+    PlaybackItem item,
+    MediaItem metadata, {
+    required bool download,
+  }) async {
+    final path = await _ensureLocalFile(item, download: download);
+    final uri = Uri.tryParse(path);
+    if (uri != null &&
+        (uri.scheme == 'http' ||
+            uri.scheme == 'https' ||
+            uri.scheme == 'file')) {
+      return AudioSource.uri(uri, tag: metadata);
     }
+    return AudioSource.file(path, tag: metadata);
+  }
 
-    return AudioSource.uri(Uri.parse(item.url), tag: mediaItem);
+  int _beginSelection(PlaybackItem item, {required int index}) {
+    final selection = ++_selection;
+    _activeAudioItem = item;
+    _needsReload = false;
+    _retriedTrack = false;
+    _resumeAfterLoad = true;
+    _clearBuffering();
+    _currentIndex = index;
+    _currentAudioUrl = item.url;
+    _title = item.title;
+    _subtitle = item.subtitle;
+    _currentArtUri = item.artUri;
+    _position = Duration.zero;
+    _confirmedPosition = Duration.zero;
+    _duration = item.duration ?? Duration.zero;
+    _isPlaying = false;
+    _isInitialized = false;
+    _isLoading = true;
+    _isVideo = false;
+    _isSeeking = false;
+    _seekTargetPosition = null;
+    _seekCompletedAt = null;
+    _playerControlsDismissed = false;
+    notifyListeners();
+    return selection;
+  }
+
+  void _finishSelection(int selection, PlaybackItem item) {
+    _isInitialized = true;
+    _isLoading = false;
+    _needsReload = false;
+    _confirmedPosition = _player.position;
+    _position = _confirmedPosition;
+    final actual = _player.duration;
+    if (actual != null && actual > Duration.zero) _duration = actual;
+    _syncAudioState(PlayerState(_player.playing, _player.processingState));
+    notifyListeners();
+    if (!_isCurrentSelection(selection) ||
+        _playerControlsDismissed ||
+        !_resumeAfterLoad) {
+      return;
+    }
+    _requestAudioPlay(selection);
+    unawaited(_updateArtwork(selection, item));
+    if (_loadedPlaylist != null) _cachePlayingTrack(item);
+  }
+
+  void _requestAudioPlay(int selection) {
+    if (!_isCurrentSelection(selection) ||
+        _playerControlsDismissed ||
+        !_resumeAfterLoad) {
+      return;
+    }
+    unawaited(_player.play().catchError((Object error, StackTrace stack) {
+      if (_isCurrentSelection(selection)) _onAudioError(error, resume: true);
+    }));
+  }
+
+  void _syncAudioState(PlayerState state) {
+    _isPlaying =
+        state.playing && state.processingState == ProcessingState.ready;
+    final buffering = state.playing &&
+        state.processingState != ProcessingState.ready &&
+        state.processingState != ProcessingState.completed;
+    if (buffering && !_isBuffering) {
+      _isBuffering = true;
+      final selection = _selection;
+      _bufferTimeout = Timer(const Duration(seconds: 12), () {
+        if (_isCurrentSelection(selection) && _isBuffering) {
+          _onAudioError(TimeoutException('Audio buffering timed out'),
+              resume: true);
+        }
+      });
+    } else if (!buffering) {
+      _clearBuffering();
+    }
+    if (_isPlaying && _playerControlsDismissed) {
+      _playerControlsDismissed = false;
+      _resumeAfterLoad = true;
+    }
+  }
+
+  void _clearBuffering() {
+    _isBuffering = false;
+    _bufferTimeout?.cancel();
+    _bufferTimeout = null;
+  }
+
+  Future<void> _completeTrack(int selection) async {
+    try {
+      await _runPlayerCommand(selection, () async {
+        if (_player.processingState != ProcessingState.completed ||
+            !_player.playing ||
+            _isSeeking) {
+          return;
+        }
+        await _audioHandler.pause();
+      });
+      if (!_isCurrentSelection(selection) ||
+          _isSeeking ||
+          _player.processingState != ProcessingState.completed ||
+          _player.playing ||
+          !_resumeAfterLoad) {
+        return;
+      }
+      if (_loopMode == LoopMode.one) {
+        await _seekAudio(Duration.zero, resumeAfterSeek: true);
+      } else if (hasNext) {
+        final next =
+            _player.nextIndex ?? (_currentIndex + 1) % _playlist.length;
+        await playItemAtIndex(next);
+      }
+    } catch (error) {
+      if (_isCurrentSelection(selection)) _onAudioError(error, resume: false);
+    }
+  }
+
+  void _onAudioError(Object error, {bool? resume}) {
+    if (_isLoading || _isVideo || _activeAudioItem == null || _needsReload) {
+      return;
+    }
+    if (error is PlayerException &&
+        error.index != null &&
+        error.index != _player.currentIndex) {
+      return;
+    }
+    debugPrint('Audio playback was interrupted: $error');
+    final shouldResume = _resumeAfterLoad &&
+        (resume ?? (_player.playing || _isPlaying || _isBuffering));
+    if (shouldResume && !_retriedTrack && !_playerControlsDismissed) {
+      unawaited(_recoverAudio(
+        _isSeeking ? _position : _confirmedPosition,
+        resume: true,
+      ));
+    } else {
+      _markAudioInterrupted(_selection);
+    }
+  }
+
+  void _markAudioInterrupted(int selection) {
+    if (!_isCurrentSelection(selection)) return;
+    _needsReload = true;
+    _isLoading = false;
+    _isPlaying = false;
+    _isSeeking = false;
+    _resumeAfterLoad = false;
+    _clearBuffering();
+    notifyListeners();
+    unawaited(_runPlayerCommand(selection, _audioHandler.pause)
+        .catchError((Object _) {}));
+  }
+
+  Future<void> _recoverAudio(Duration position, {required bool resume}) async {
+    final item = _activeAudioItem;
+    if (item == null || _isVideo || _isLoading) return;
+    final index = _currentIndex;
+    final selection = ++_selection;
+    _retriedTrack = true;
+    _needsReload = false;
+    _isLoading = true;
+    _isPlaying = false;
+    _isSeeking = false;
+    _resumeAfterLoad = resume;
+    _seekTargetPosition = null;
+    _seekCompletedAt = null;
+    _clearBuffering();
+    notifyListeners();
+    try {
+      await _runPlayerCommand(selection, _audioHandler.pause);
+      if (!_isCurrentSelection(selection)) return;
+      if (index >= 0 && index < _playlist.length) {
+        await _loadPlaylistSelection(selection, _playlist, index,
+            position: position);
+      } else {
+        final metadata = _mediaItem(item);
+        final source = await _createAudioSource(item, metadata, download: true);
+        await _runPlayerCommand(selection, () async {
+          await _audioHandler.loadSingle(source: source, item: metadata);
+          await _finishAudioLoad(selection, item, position);
+        });
+      }
+    } catch (error) {
+      debugPrint('Audio recovery failed: $error');
+      _markAudioInterrupted(selection);
+    }
+  }
+
+  Future<void> _finishAudioLoad(
+    int selection,
+    PlaybackItem item,
+    Duration position,
+  ) async {
+    if (!_isCurrentSelection(selection)) return;
+    await _applyPlaybackModes();
+    if (!_isCurrentSelection(selection)) return;
+    if (position > Duration.zero) await _player.seek(position);
+    if (_isCurrentSelection(selection)) _finishSelection(selection, item);
+  }
+
+  void _cachePlayingTrack(PlaybackItem item) {
+    if (_trackCache == null || !item.url.startsWith('http')) return;
+    unawaited(_ensureLocalFile(item));
+  }
+
+  Future<void> _updateArtwork(int selection, PlaybackItem item) async {
+    try {
+      final art = await MediaArtworkService.instance.artworkFor(
+        trackId: item.url,
+        title: item.title,
+        source: item.artUri,
+      );
+      if (!_isCurrentSelection(selection) || _currentAudioUrl != item.url) {
+        return;
+      }
+      _currentArtUri = art;
+      _audioHandler.publishArtwork(item.url, art);
+      notifyListeners();
+    } catch (_) {
+      // The track and its original artwork are already published.
+    }
+  }
+
+  void _failSelection(int selection, Object error, StackTrace stack) {
+    if (!_isCurrentSelection(selection)) return;
+    debugPrint('Audio could not start: $error\n$stack');
+    _loadedPlaylist = null;
+    _currentIndex = -1;
+    _activeAudioItem = null;
+    _clearBuffering();
+    _currentAudioUrl = null;
+    _currentArtUri = null;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _isLoading = false;
+    _isInitialized = false;
+    _isPlaying = false;
+    notifyListeners();
   }
 
   Future<void> play(
@@ -448,136 +749,88 @@ class PlaybackProvider extends ChangeNotifier {
     Duration? duration,
     Uri? artUri,
   }) async {
-    if (kDebugMode) {
-      debugPrint(
-        '▶️ [Playback.play] url=${_safeUrlForLog(url)}, '
-        'mimeType=$mimeType, duration=$duration',
-      );
-    }
-
-    if (_currentAudioUrl == url) {
+    if (_currentAudioUrl == url && !_isVideo) {
+      if (_isLoading) return;
       _playerControlsDismissed = false;
       _togglePlay();
       return;
     }
 
-    if (_playlist.isNotEmpty) {
-      final playlistIndex = _playlist.indexWhere((item) => item.url == url);
-      if (playlistIndex != -1) {
-        await playItemAtIndex(playlistIndex);
-        return;
-      }
+    final index = _playlist.indexWhere((item) => item.url == url);
+    if (index >= 0) {
+      await playItemAtIndex(index);
+      return;
     }
 
-    await stop();
-
-    _currentAudioUrl = url;
-    _playerControlsDismissed = false;
-    _title = title;
-    _subtitle = subtitle;
-    _currentArtUri = artUri;
-    _isLoading = true;
-    _duration = duration ?? Duration.zero;
-    notifyListeners();
-
+    _playlist = [];
+    _loadedPlaylist = null;
+    final item = PlaybackItem(
+      url: url,
+      title: title,
+      subtitle: subtitle,
+      mimeType: mimeType,
+      duration: duration,
+      artUri: artUri,
+    );
+    final selection = _beginSelection(item, index: -1);
     try {
-      final item = PlaybackItem(
-        url: url,
-        title: title,
-        subtitle: subtitle,
-        mimeType: mimeType,
-        duration: duration,
-        artUri: artUri,
-      );
-
-      final audioSource = await _createAudioSource(item);
-      final mediaItem = await _createMediaItem(item);
-      _currentArtUri = mediaItem.artUri;
-      if (kDebugMode) debugPrint('🎵 [Playback.play] Audio source ready');
-      await _audioHandler.loadSingle(source: audioSource, item: mediaItem);
-      await _audioHandler.setRepeatMode(_toAudioServiceRepeatMode(_loopMode));
-      await _audioHandler.setShuffleMode(
-        _isShuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
-      );
-
-      _isInitialized = true;
-      _isLoading = false;
-
-      final playerDuration = _player.duration;
-      if (playerDuration != null && playerDuration > Duration.zero) {
-        _duration = playerDuration;
-      } else if (duration != null) {
-        _duration = duration;
-      }
-
-      if (!_playerControlsDismissed) {
-        await _player.play();
-      }
-      notifyListeners();
-    } catch (e, stackTrace) {
-      debugPrint(
-        '❌ [Playback Error on play] url=${_safeUrlForLog(url)}: $e',
-      );
-      debugPrint('❌ [Error Type]: ${e.runtimeType}');
-      if (e is PlayerException) {
-        debugPrint(
-            '❌ [PlayerException]: code=${e.code}, message="${e.message}"');
-      }
-      if (e is PlatformException) {
-        debugPrint(
-            '❌ [PlatformException]: code=${e.code}, message="${e.message}", details=${e.details}');
-      }
-      debugPrint('❌ [StackTrace]:\n$stackTrace');
-      _isLoading = false;
-      _isInitialized = false;
-      _currentAudioUrl = null;
-      _currentArtUri = null;
-      notifyListeners();
+      await _runPlayerCommand(selection, _audioHandler.pause);
+      if (!_isCurrentSelection(selection)) return;
+      final metadata = _mediaItem(item);
+      final source = await _createAudioSource(item, metadata, download: true);
+      await _runPlayerCommand(selection, () async {
+        await _audioHandler.loadSingle(source: source, item: metadata);
+        await _finishAudioLoad(selection, item, Duration.zero);
+      });
+    } catch (error, stack) {
+      _failSelection(selection, error, stack);
     }
   }
 
   void _togglePlay() {
-    if (_isVideo) {
-      _isPlaying = !_isPlaying;
-      notifyListeners();
-      return;
-    }
-    if (!_isInitialized || _isSeeking) return;
-
-    if (_isPlaying) {
-      _player.pause();
+    if (_isPlaying || _isBuffering) {
+      pause();
     } else {
-      if (_position >= _duration && _duration > Duration.zero) {
-        _restartFrom(Duration.zero);
-      } else {
-        _player.play();
-      }
+      resume();
     }
   }
 
   void pause() {
+    _resumeAfterLoad = false;
     if (_isVideo) {
       _isPlaying = false;
       notifyListeners();
-    } else {
-      if (_isPlaying) {
-        _player.pause();
-      }
+      return;
     }
+    final selection = _selection;
+    unawaited(_runPlayerCommand(selection, _audioHandler.pause)
+        .catchError((Object error) {
+      if (_isCurrentSelection(selection)) _onAudioError(error, resume: false);
+    }));
   }
 
   void resume() {
+    _resumeAfterLoad = true;
     if (_isVideo) {
       _isPlaying = true;
       notifyListeners();
+      return;
+    }
+    if (_isLoading ||
+        !_isInitialized ||
+        _isSeeking ||
+        _isPlaying ||
+        _isBuffering) {
+      return;
+    }
+    final atEnd = _player.processingState == ProcessingState.completed ||
+        (_position >= _duration && _duration > Duration.zero);
+    if (_needsReload || _player.processingState == ProcessingState.idle) {
+      unawaited(_recoverAudio(atEnd ? Duration.zero : _position, resume: true));
+    } else if (atEnd) {
+      unawaited(_seekAudio(Duration.zero, resumeAfterSeek: true));
     } else {
-      if (!_isPlaying && _isInitialized && !_isSeeking) {
-        if (_position >= _duration && _duration > Duration.zero) {
-          _restartFrom(Duration.zero);
-        } else {
-          _player.play();
-        }
-      }
+      _requestAudioPlay(_selection);
     }
   }
 
@@ -588,18 +841,24 @@ class PlaybackProvider extends ChangeNotifier {
       return;
     }
 
-    await stop();
-
-    _isVideo = true;
-    _currentAudioUrl = url;
-    _playerControlsDismissed = false;
-    _title = title;
-    _subtitle = subtitle;
-    _currentArtUri = null;
-    _isPlaying = true;
-    _isInitialized = true;
-    _duration = duration ?? Duration.zero;
-    notifyListeners();
+    _playlist = [];
+    _loadedPlaylist = null;
+    final selection = _beginSelection(
+      PlaybackItem(
+          url: url, title: title, subtitle: subtitle, duration: duration),
+      index: -1,
+    );
+    try {
+      await _runPlayerCommand(selection, _audioHandler.stop);
+      if (!_isCurrentSelection(selection)) return;
+      _isVideo = true;
+      _isPlaying = true;
+      _isInitialized = true;
+      _isLoading = false;
+      notifyListeners();
+    } catch (error, stack) {
+      _failSelection(selection, error, stack);
+    }
   }
 
   void setPlaying(bool playing) {
@@ -611,7 +870,9 @@ class PlaybackProvider extends ChangeNotifier {
 
   void seekPreview(Duration pos) {
     if (!_isInitialized) return;
-    if (_duration == Duration.zero) return;
+    if (_duration == Duration.zero) {
+      return;
+    }
     if (pos > _duration) pos = _duration;
     if (pos < Duration.zero) pos = Duration.zero;
 
@@ -620,32 +881,65 @@ class PlaybackProvider extends ChangeNotifier {
   }
 
   Future<void> seek(Duration pos) async {
-    if (!_isInitialized || _isSeeking) return;
-    if (_duration == Duration.zero) return;
+    if (!_isInitialized ||
+        _isVideo ||
+        _isLoading ||
+        _duration == Duration.zero) {
+      return;
+    }
     if (pos > _duration) pos = _duration;
     if (pos < Duration.zero) pos = Duration.zero;
-
-    _isSeeking = true;
-    _position = pos;
-    notifyListeners();
-
-    try {
-      await _player.seek(pos);
-    } catch (_) {
-      await _restartFrom(pos);
-    }
-
-    _seekTargetPosition = pos;
-    _seekCompletedAt = DateTime.now();
-    _isSeeking = false;
+    final resumeAfterSeek = _resumeAfterLoad &&
+        _player.playing &&
+        _player.processingState != ProcessingState.completed;
+    await _seekAudio(pos, resumeAfterSeek: resumeAfterSeek);
   }
 
-  Future<void> _restartFrom(Duration pos) async {
+  Future<void> _seekAudio(Duration position,
+      {required bool resumeAfterSeek}) async {
+    if (_needsReload || _player.processingState == ProcessingState.idle) {
+      await _recoverAudio(position, resume: resumeAfterSeek);
+      return;
+    }
+    final selection = _selection;
+    final request = ++_seekRequest;
+    bool isLatestSeek() =>
+        _isCurrentSelection(selection) && request == _seekRequest;
+
+    _isSeeking = true;
+    _position = position;
+    notifyListeners();
     try {
-      await _player.seek(pos);
-      await _player.play();
-    } catch (e) {
-      debugPrint('❌ _restartFrom error: $e');
+      await _runPlayerCommand(selection, () async {
+        if (!isLatestSeek()) return;
+        if (_player.processingState == ProcessingState.loading) {
+          throw StateError('Audio source is loading during seek');
+        }
+        if (_player.processingState == ProcessingState.completed &&
+            _player.playing) {
+          await _audioHandler.pause();
+        }
+        if (!isLatestSeek()) return;
+        await _player.seek(position);
+        if (!isLatestSeek()) return;
+        _confirmedPosition = _player.position;
+        _position = _confirmedPosition;
+        _seekTargetPosition = position;
+        _seekCompletedAt = DateTime.now();
+        _syncAudioState(PlayerState(_player.playing, _player.processingState));
+        if (resumeAfterSeek && !_player.playing) _requestAudioPlay(selection);
+      });
+    } catch (error) {
+      if (isLatestSeek()) {
+        debugPrint('Audio seek failed: $error');
+        await _recoverAudio(position,
+            resume: resumeAfterSeek && _resumeAfterLoad);
+      }
+    } finally {
+      if (isLatestSeek()) {
+        _isSeeking = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -702,94 +996,114 @@ class PlaybackProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _samePlaylist(List<PlaybackItem> a, List<PlaybackItem> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var index = 0; index < a.length; index++) {
+      if (a[index].url != b[index].url) return false;
+    }
+    return true;
+  }
+
+  Future<void> _applyPlaybackModes() async {
+    await _audioHandler.setRepeatMode(_toAudioServiceRepeatMode(_loopMode));
+    await _audioHandler.setShuffleMode(
+      _isShuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
+    );
+  }
+
   Future<void> playFromPlaylist(
     List<PlaybackItem> items, {
     required String selectedUrl,
   }) async {
-    if (items.isEmpty) return;
     final index = items.indexWhere((item) => item.url == selectedUrl);
     if (index < 0) return;
 
-    final queueAlreadyLoaded = _playlist.length == items.length &&
-        _playlist.asMap().entries.every(
-              (entry) => entry.value.url == items[entry.key].url,
-            ) &&
-        _player.sequence.length == items.length;
-
-    setPlaylist(items, initialUrl: selectedUrl);
-    if (queueAlreadyLoaded && _currentAudioUrl == selectedUrl) {
-      _togglePlay();
-      return;
+    if (_samePlaylist(_playlist, items)) {
+      if (_currentAudioUrl == selectedUrl) {
+        if (_isLoading) return;
+        if (_isInitialized && !_isVideo) {
+          _playerControlsDismissed = false;
+          _togglePlay();
+          return;
+        }
+      }
+    } else {
+      setPlaylist(items, initialUrl: selectedUrl);
     }
     await playItemAtIndex(index);
   }
 
   Future<void> playItemAtIndex(int index) async {
-    if (index < 0 || index >= _playlist.length) return;
-    _currentIndex = index;
-    final item = _playlist[index];
-    _currentAudioUrl = item.url;
-    _playerControlsDismissed = false;
-    _title = item.title;
-    _subtitle = item.subtitle;
-    _currentArtUri = item.artUri;
-    _isLoading = true;
-    _duration = item.duration ?? Duration.zero;
-    notifyListeners();
-
-    if (kDebugMode) {
-      debugPrint(
-        '▶️ [playItemAtIndex] index=$index, '
-        'url=${_safeUrlForLog(item.url)}, totalTracks=${_playlist.length}',
-      );
-    }
-
+    final items = _playlist;
+    if (index < 0 || index >= items.length) return;
+    final item = items[index];
+    if (_isLoading && _currentAudioUrl == item.url) return;
+    final selection = _beginSelection(item, index: index);
     try {
-      final sources = await Future.wait(
-        _playlist.map((it) => _createAudioSource(it)),
-      );
-      final mediaItems = sources
-          .map((source) => (source as IndexedAudioSource).tag as MediaItem)
-          .toList(growable: false);
-      _currentArtUri = mediaItems[index].artUri;
+      final reused = await _trySelectLoadedTrack(selection, items, index);
+      if (reused || !_isCurrentSelection(selection)) return;
 
-      await _audioHandler.loadPlaylist(
-        sources: sources,
-        items: mediaItems,
-        initialIndex: index,
-      );
-      await _audioHandler.setRepeatMode(_toAudioServiceRepeatMode(_loopMode));
-      await _audioHandler.setShuffleMode(
-        _isShuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
-      );
-
-      _isInitialized = true;
-      _isLoading = false;
-      if (!_playerControlsDismissed) {
-        await _player.play();
-      }
-      notifyListeners();
-    } catch (e, stackTrace) {
-      debugPrint(
-        '❌ [Playback Error on playItemAtIndex] index=$index, '
-        'url=${_safeUrlForLog(item.url)}: $e',
-      );
-      debugPrint('❌ [Error Type]: ${e.runtimeType}');
-      if (e is PlayerException) {
-        debugPrint(
-            '❌ [PlayerException]: code=${e.code}, message="${e.message}"');
-      }
-      if (e is PlatformException) {
-        debugPrint(
-            '❌ [PlatformException]: code=${e.code}, message="${e.message}", details=${e.details}');
-      }
-      debugPrint('❌ [StackTrace]:\n$stackTrace');
-      _isLoading = false;
-      notifyListeners();
+      await _loadPlaylistSelection(selection, items, index);
+    } catch (error, stack) {
+      _failSelection(selection, error, stack);
     }
   }
 
+  Future<void> _loadPlaylistSelection(
+    int selection,
+    List<PlaybackItem> items,
+    int index, {
+    Duration position = Duration.zero,
+  }) async {
+    final metadata = items.map(_mediaItem).toList(growable: false);
+    final sources = await Future.wait([
+      for (var i = 0; i < items.length; i++)
+        _createAudioSource(
+          items[i],
+          metadata[i],
+          // Public sources stream on demand. Development servers with a
+          // self-signed certificate still use the existing disk path.
+          download: isConfiguredPrivateDevelopmentHost(
+            Uri.tryParse(items[i].url)?.host ?? '',
+          ),
+        ),
+    ]);
+    await _runPlayerCommand(selection, () async {
+      _loadedPlaylist = null;
+      await _audioHandler.loadPlaylist(
+        sources: sources,
+        items: metadata,
+        initialIndex: index,
+      );
+      if (!_isCurrentSelection(selection)) return;
+      _loadedPlaylist = items;
+      await _finishAudioLoad(selection, items[index], position);
+    });
+  }
+
+  Future<bool> _trySelectLoadedTrack(
+    int selection,
+    List<PlaybackItem> items,
+    int index,
+  ) async {
+    var reused = false;
+    await _runPlayerCommand(selection, () async {
+      final loaded = _loadedPlaylist;
+      if (loaded == null || !_samePlaylist(loaded, items)) {
+        await _audioHandler.pause();
+        return;
+      }
+      await _player.seek(Duration.zero, index: index);
+      if (!_isCurrentSelection(selection)) return;
+      reused = true;
+      _finishSelection(selection, items[index]);
+    });
+    return reused;
+  }
+
   Future<void> playNext() async {
+    if (_isLoading || _currentAudioUrl == null || _isVideo) return;
     if (_player.hasNext || _loopMode == LoopMode.all) {
       await _audioHandler.skipToNext();
     } else if (_playlist.length > 1) {
@@ -811,6 +1125,7 @@ class PlaybackProvider extends ChangeNotifier {
   }
 
   Future<void> playPrevious() async {
+    if (_isLoading || _currentAudioUrl == null || _isVideo) return;
     if (_position.inSeconds > 3) {
       await seek(Duration.zero);
       return;
@@ -831,8 +1146,12 @@ class PlaybackProvider extends ChangeNotifier {
   }
 
   Future<void> stop() async {
-    await _audioHandler.stop();
-
+    final selection = ++_selection;
+    _loadedPlaylist = null;
+    _activeAudioItem = null;
+    _needsReload = false;
+    _clearBuffering();
+    _currentIndex = -1;
     _currentAudioUrl = null;
     _title = '';
     _subtitle = '';
@@ -848,6 +1167,7 @@ class PlaybackProvider extends ChangeNotifier {
     _seekTargetPosition = null;
     _seekCompletedAt = null;
     notifyListeners();
+    await _runPlayerCommand(selection, _audioHandler.stop);
   }
 
   /// Скрывает встроенные панели, сохраняя текущий трек в media session.
@@ -861,11 +1181,12 @@ class PlaybackProvider extends ChangeNotifier {
     }
 
     _playerControlsDismissed = true;
+    _resumeAfterLoad = false;
+    _clearBuffering();
     _isPlaying = false;
-    _isLoading = false;
     _isSeeking = false;
     notifyListeners();
-    await _audioHandler.pause();
+    await _runPlayerCommand(_selection, _audioHandler.pause);
   }
 
   void next() {
@@ -886,7 +1207,10 @@ class PlaybackProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _cachedTracksSub?.cancel();
+    _bufferTimeout?.cancel();
+    _playerErrorSub?.cancel();
     _playbackEventSub?.cancel();
     _playerStateSub?.cancel();
     _currentIndexSub?.cancel();

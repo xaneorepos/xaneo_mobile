@@ -1,5 +1,8 @@
+import '../../styles/app_styles.dart';
+import 'mobile_modal_style.dart';
 import '../../config/feature_flags.dart';
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8,8 +11,9 @@ import '../../l10n/xb_subscription_localizations.dart';
 import '../../models/xb_subscription_status.dart';
 import '../../services/api/api_client.dart';
 import '../../services/xb_subscription_service.dart';
-import '../../styles/app_styles.dart';
+import '../../providers/appearance_provider.dart';
 import 'base_custom_modal.dart';
+import '../xb_subscription_design.dart';
 
 class MobileXbSubscriptionModal extends BaseCustomModal {
   const MobileXbSubscriptionModal({super.key});
@@ -40,13 +44,17 @@ class _MobileXbSubscriptionModalState
   String _selectedPlan = 'month'; // 'month' or 'year'
   bool _isLoading = true;
   bool _isProcessingAction = false;
+  bool _isOpeningPayment = false;
   String? _errorMessage;
-  String? _statusBannerMessage;
+  final _receiptEmail = TextEditingController();
+  String? _accountReceiptEmail;
+  bool _checkingStatus = false;
 
   XbSubscriptionStatus? _status;
-  String? _checkoutUrl;
+  XbCheckout? _checkout;
   bool _isCheckoutView = false;
   Timer? _checkoutPollTimer;
+  late final AppLifecycleListener _appLifecycle;
 
   final Map<String, int> _prices = {
     'month': 159,
@@ -56,646 +64,372 @@ class _MobileXbSubscriptionModalState
   @override
   void initState() {
     super.initState();
+    _appLifecycle = AppLifecycleListener(onResume: () {
+      if (_checkout != null) unawaited(_loadStatus(silent: true));
+    });
     _loadStatus();
   }
 
   @override
   void dispose() {
+    _appLifecycle.dispose();
     _checkoutPollTimer?.cancel();
+    _receiptEmail.dispose();
     super.dispose();
   }
 
   Future<void> _loadStatus({bool silent = false}) async {
-    if (!silent) {
-      setState(() {
-        _isLoading = true;
-        _errorMessage = null;
-      });
-    }
-
+    if (_checkingStatus) return;
+    _checkingStatus = true;
+    final service = XbSubscriptionService(context.read<ApiClient>());
     try {
-      final apiClient = context.read<ApiClient>();
-      final service = XbSubscriptionService(apiClient);
-      final status = await service.getStatus();
+      final status = await service.getStatus(orderId: _checkout?.orderId);
       if (!mounted) return;
+      final shouldLoadReceiptEmail =
+          status != null &&
+          status.receiptEmailRequired &&
+          status.checkoutAvailable &&
+          !status.isActive &&
+          (_status?.receiptEmailRequired != true ||
+              _status?.checkoutAvailable != true ||
+              _status?.isActive == true);
+      final accountEmail = shouldLoadReceiptEmail
+          ? await service.getVerifiedReceiptEmail()
+          : null;
+      if (!mounted) return;
+      final l10n = XbSubscriptionLocalizations.of(context);
       setState(() {
+        _isLoading = false;
+        if (status == null) {
+          if (!silent)
+            _errorMessage = l10n.text('messenger.premium.paymentUnavailable');
+          return;
+        }
         _status = status;
-        _isLoading = false;
-        if (status != null) {
-          if (status.checkoutPaid && status.isActive) {
-            _checkoutPollTimer?.cancel();
-          }
-          if (status.plan == 'year' || status.plan == 'month') {
-            _selectedPlan = status.plan!;
-          }
+        if (shouldLoadReceiptEmail) _accountReceiptEmail = accountEmail;
+        if (status.isActive ||
+            const {'paid', 'canceled', 'refunded'}
+                .contains(status.paymentStatus)) {
+          _checkoutPollTimer?.cancel();
+          _checkout = null;
+          _isCheckoutView = false;
+          _errorMessage = status.isActive
+              ? null
+              : l10n.text('messenger.premium.checkoutFailed');
         }
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
+      final l10n = XbSubscriptionLocalizations.of(context);
       setState(() {
         _isLoading = false;
-        if (!silent) {
-          _errorMessage = e.toString();
-        }
+        if (!silent)
+          _errorMessage = l10n.text('messenger.premium.paymentUnavailable');
       });
+    } finally {
+      _checkingStatus = false;
     }
   }
 
   Future<void> _handleBuy() async {
+    if (_isProcessingAction ||
+        _status?.isActive != false ||
+        _status?.checkoutAvailable != true) {
+      return;
+    }
     final l10n = XbSubscriptionLocalizations.of(context);
+    final service = XbSubscriptionService(context.read<ApiClient>());
     setState(() {
       _isProcessingAction = true;
       _errorMessage = null;
-      _statusBannerMessage = l10n.text('messenger.premium.openingCheckout');
     });
-
     try {
-      final apiClient = context.read<ApiClient>();
-      final service = XbSubscriptionService(apiClient);
-      final payUrl = await service.checkout(_selectedPlan);
-      if (!mounted) return;
-
-      if (payUrl != null && payUrl.isNotEmpty) {
-        final uri = Uri.tryParse(payUrl);
-        if (uri != null) {
-          await launchUrl(uri, mode: LaunchMode.externalApplication);
-        }
-        setState(() {
-          _isProcessingAction = false;
-          _checkoutUrl = payUrl;
-          _isCheckoutView = true;
-          _statusBannerMessage = null;
-        });
-
-        _checkoutPollTimer?.cancel();
-        _checkoutPollTimer = Timer.periodic(
-          const Duration(seconds: 10),
-          (_) => _loadStatus(silent: true),
-        );
-      } else {
-        setState(() {
-          _isProcessingAction = false;
-          _errorMessage =
-              l10n.text('messenger.premium.paymentUnavailable');
-        });
-      }
-    } catch (e) {
+      final checkout = await service.checkout(
+        _selectedPlan,
+        receiptEmail: _status?.receiptEmailRequired == true
+            ? (_accountReceiptEmail ?? _receiptEmail.text.trim())
+            : null,
+      );
       if (!mounted) return;
       setState(() {
-        _isProcessingAction = false;
-        _errorMessage = e.toString();
+        _checkout = checkout;
+        _isCheckoutView = true;
       });
+      _checkoutPollTimer?.cancel();
+      _checkoutPollTimer = Timer.periodic(
+        const Duration(seconds: 10),
+        (_) => _loadStatus(silent: true),
+      );
+      final payUrl = checkout.payUrl;
+      if (payUrl != null) {
+        await _openPayment(payUrl);
+      } else {
+        await _loadStatus(silent: true);
+      }
+    } on XbCheckoutException catch (error) {
+      if (!mounted) return;
+      if (error.code == 'already_active') {
+        await _loadStatus();
+      } else {
+        final key = switch (error.code) {
+          'invalid_receipt_email' => 'receiptEmailError',
+          'payment_in_progress' => 'checkoutPending',
+          _ => 'paymentUnavailable',
+        };
+        setState(() {
+          if (error.code == 'invalid_receipt_email') _accountReceiptEmail = null;
+          _errorMessage = l10n.text('messenger.premium.$key');
+        });
+      }
+    } catch (_) {
+      if (mounted)
+        setState(() =>
+            _errorMessage = l10n.text('messenger.premium.paymentUnavailable'));
+    } finally {
+      if (mounted) setState(() => _isProcessingAction = false);
     }
   }
 
-  Future<void> _handleStopAutoRenewal() async {
-    final l10n = XbSubscriptionLocalizations.of(context);
-    final apiClient = context.read<ApiClient>();
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) {
-        final isDark = Theme.of(ctx).brightness == Brightness.dark;
-        return AlertDialog(
-          backgroundColor:
-              isDark ? const Color(0xFF18181B) : Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded,
-                  color: Colors.amber, size: 24),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  l10n.text('messenger.premium.stopConfirmTitle'),
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Text(
-            l10n.text('messenger.premium.stopConfirmText'),
-            style: TextStyle(
-              fontSize: 13,
-              color: isDark ? Colors.white70 : Colors.black87,
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text(
-                l10n.text('messenger.premium.cancel'),
-                style: TextStyle(
-                  color: isDark ? Colors.white60 : Colors.black54,
-                ),
-              ),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.redAccent,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(l10n.text('messenger.premium.confirmStop')),
-            ),
-          ],
-        );
-      },
-    );
-
-    if (confirmed != true || !mounted) return;
-
+  Future<void> _openPayment(Uri uri) async {
+    if (_isOpeningPayment) return;
     setState(() {
-      _isProcessingAction = true;
-      _statusBannerMessage = l10n.text('messenger.premium.stoppingRenewal');
+      _isOpeningPayment = true;
+      _errorMessage = null;
     });
-
+    final isMobile = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
+    final mode =
+        isMobile ? LaunchMode.inAppBrowserView : LaunchMode.externalApplication;
     try {
-      final service = XbSubscriptionService(apiClient);
-      final ok = await service.stopAutoRenewal();
-      if (!mounted) return;
-      setState(() {
-        _isProcessingAction = false;
-        if (ok) {
-          _statusBannerMessage =
-              l10n.text('messenger.premium.renewalStopped');
-        }
-      });
-      await _loadStatus(silent: true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isProcessingAction = false;
-        _errorMessage = e.toString();
-      });
+      if (isMobile && !await supportsLaunchMode(mode)) {
+        throw StateError('In-app browser is unavailable');
+      }
+      if (!mounted || _checkout?.payUrl != uri) return;
+      if (!await launchUrl(uri, mode: mode)) {
+        throw StateError('Could not open payment page');
+      }
+      if (mounted) await _loadStatus(silent: true);
+    } catch (_) {
+      if (mounted && _checkout?.payUrl == uri) {
+        final l10n = XbSubscriptionLocalizations.of(context);
+        setState(() =>
+            _errorMessage = l10n.text('messenger.premium.paymentUnavailable'));
+      }
+    } finally {
+      if (mounted) setState(() => _isOpeningPayment = false);
     }
   }
 
   @override
-  Widget buildContent(
-    BuildContext context,
-    ScrollController scrollController,
-  ) {
-    final l10n = XbSubscriptionLocalizations.of(context);
+  Widget buildContent(BuildContext context, ScrollController scrollController) {
+    const scale = 1.0;
     final isDark = context.isDarkTheme;
+    final l10n = XbSubscriptionLocalizations.of(context);
+    final canChoosePlan =
+        _status?.isActive == false && _status?.checkoutAvailable == true;
 
     return SingleChildScrollView(
       controller: scrollController,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      padding: EdgeInsets.only(top: 8 * scale, bottom: 24 * scale),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Drag handle
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 16),
-              decoration: BoxDecoration(
-                color: context.xaneoOverlay(0.25),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
+          MobileModalHeader(
+            title: Text(l10n.text('messenger.premium.spaceTitle')),
+            trailing: const MobileModalCloseButton(),
           ),
-
-          // Brand badge
-          Center(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.06)
-                    : Colors.black.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(100),
-                border: Border.all(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.12)
-                      : Colors.black.withValues(alpha: 0.08),
-                  width: 1,
-                ),
-              ),
+          const SizedBox(height: 8),
+          XbSubscriptionHero(
+            brand: l10n.text('messenger.premium.pill'),
+            height: 166,
+            showClose: false,
+            animationsEnabled:
+                context.watch<AppearanceProvider>().animationsEnabled,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            l10n.text('messenger.premium.spaceLead'),
+            style: TextStyle(
+                fontSize: 13 * scale,
+                color: context.xaneoTextSecondary,
+                height: 1.45),
+          ),
+          SizedBox(height: 15 * scale),
+          for (final benefit in const [
+            (
+              Icons.cloud_upload_outlined,
+              'messenger.premium.benefitUpload',
+              'messenger.premium.benefitUploadSub'
+            ),
+            (
+              Icons.emoji_emotions_outlined,
+              'messenger.premium.benefitCustomReactions',
+              'messenger.premium.benefitCustomReactionsSub'
+            ),
+            (
+              Icons.code_rounded,
+              'messenger.markdown.benefit',
+              'messenger.markdown.benefitHint'
+            ),
+          ])
+            Padding(
+              padding: EdgeInsets.symmetric(vertical: 7 * scale),
               child: Row(
-                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    Icons.auto_awesome_rounded,
-                    size: 13,
-                    color: isDark ? Colors.white70 : const Color(0xFF18181B),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    l10n.text('messenger.premium.pill'),
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.6,
-                      color: isDark ? Colors.white : const Color(0xFF18181B),
+                  Icon(benefit.$1,
+                      color: context.xaneoTextPrimary, size: 23 * scale),
+                  SizedBox(width: 12 * scale),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(l10n.text(benefit.$2),
+                            style: TextStyle(
+                                color: context.xaneoTextPrimary,
+                                fontSize: 13 * scale,
+                                fontWeight: FontWeight.w600)),
+                        SizedBox(height: 2 * scale),
+                        Text(l10n.text(benefit.$3),
+                            style: TextStyle(
+                                color: context.xaneoTextSecondary,
+                                fontSize: 12 * scale,
+                                height: 1.4)),
+                      ],
                     ),
                   ),
                 ],
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-
-          Center(
-            child: Text(
-              l10n.text('messenger.premium.title'),
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 21,
-                fontWeight: FontWeight.w800,
-                color: context.xaneoTextPrimary,
-                letterSpacing: -0.5,
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-
-          Center(
-            child: Text(
-              l10n.text('messenger.premium.lead'),
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13,
-                color: context.xaneoTextSecondary,
-                height: 1.4,
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-
-          if (_isLoading) ...[
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
-
-          if (_errorMessage != null) ...[
-            _buildMessageBanner(
-              text: _errorMessage!,
-              color: const Color(0xFFEF4444),
-              icon: Icons.error_outline_rounded,
-              isDark: isDark,
-            ),
-            const SizedBox(height: 14),
-          ],
-
-          if (_statusBannerMessage != null) ...[
-            _buildMessageBanner(
-              text: _statusBannerMessage!,
-              color: isDark ? Colors.white70 : const Color(0xFF374151),
-              icon: Icons.info_outline_rounded,
-              isDark: isDark,
-            ),
-            const SizedBox(height: 14),
-          ],
-
-          if (_status != null && _status!.isActive) ...[
-            _buildActiveSubscriptionBanner(l10n, isDark),
-            const SizedBox(height: 16),
-          ],
-
-          if (_isCheckoutView) ...[
-            _buildCheckoutSection(l10n, isDark),
-          ] else ...[
-            Text(
-              l10n.text('messenger.premium.planChoice'),
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.6,
-                color: context.xaneoTextMuted,
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            Row(
-              children: [
-                Expanded(
-                  child: _buildPlanCard(
-                    plan: 'month',
-                    title: l10n.text('messenger.premium.planMonth'),
-                    price: '${_prices['month']} ₽',
-                    perPeriod: l10n.text('messenger.premium.perMonth'),
-                    note: l10n.text('messenger.premium.planMonthNote'),
-                    isSelected: _selectedPlan == 'month',
-                    isDark: isDark,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildPlanCard(
-                    plan: 'year',
-                    title: l10n.text('messenger.premium.planYear'),
-                    price: '${_prices['year']} ₽',
-                    perPeriod: l10n.text('messenger.premium.perYear'),
-                    badge: l10n.text('messenger.premium.planYearBadge'),
-                    note: l10n.text('messenger.premium.planYearNote'),
-                    isSelected: _selectedPlan == 'year',
-                    isDark: isDark,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.025)
-                    : const Color(0xFFF9FAFB),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.06)
-                      : const Color(0xFFE4E4E7),
-                ),
-              ),
-              child: Column(
+          SizedBox(height: 14 * scale),
+          if (_isLoading)
+            Semantics(
+              liveRegion: true,
+              child: Row(
                 children: [
-                  _buildBenefitRow(
-                    icon: Icons.tune_rounded,
-                    title: l10n.text('messenger.premium.benefitCustomization'),
-                    sub: l10n.text('messenger.premium.benefitCustomizationSub'),
-                    isDark: isDark,
+                  XbLoadingMark(
+                    animationsEnabled:
+                        context.watch<AppearanceProvider>().animationsEnabled,
                   ),
-                  Divider(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.05)
-                        : Colors.black.withValues(alpha: 0.05),
-                    height: 18,
-                  ),
-                  _buildBenefitRow(
-                    icon: Icons.cloud_outlined,
-                    title: l10n.text('messenger.premium.benefitUpload'),
-                    sub: l10n.text('messenger.premium.benefitUploadSub'),
-                    isDark: isDark,
-                  ),
-                  Divider(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.05)
-                        : Colors.black.withValues(alpha: 0.05),
-                    height: 18,
-                  ),
-                  _buildBenefitRow(
-                    icon: Icons.verified_outlined,
-                    title: l10n.text('messenger.premium.benefitStatus'),
-                    sub: l10n.text('messenger.premium.benefitStatusSub'),
-                    isDark: isDark,
+                  SizedBox(width: 10 * scale),
+                  Expanded(
+                    child: Text(
+                      l10n.text('messenger.premium.checkoutChecking'),
+                      style: TextStyle(
+                          color: context.xaneoTextSecondary,
+                          fontSize: 12 * scale),
+                    ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
-
-            _buildActions(l10n, isDark),
-          ],
-
-          const SizedBox(height: 12),
-          Center(
-            child: Text(
-              l10n.text('messenger.premium.footnote'),
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 11,
-                color: isDark ? Colors.white38 : const Color(0xFFA1A1AA),
-                height: 1.35,
-              ),
+          if (_errorMessage != null) ...[
+            _buildMessageBanner(
+              text: _errorMessage!,
+              color: const Color(0xFFF87171),
+              icon: Icons.error_outline_rounded,
             ),
-          ),
-          const SizedBox(height: 12),
+            SizedBox(height: 12 * scale),
+          ],
+          if (!_isLoading && _status == null)
+            TextButton(
+              onPressed: _loadStatus,
+              child: Text(l10n.text('messenger.premium.checkStatus')),
+            ),
+          if (_status?.isActive == true)
+            _buildActiveSubscriptionBanner(l10n)
+          else if (_isCheckoutView)
+            _buildCheckoutSection(l10n, isDark)
+          else if (canChoosePlan) ...[
+            _buildPlans(l10n, scale),
+            SizedBox(height: 12 * scale),
+            Text(
+              l10n.text('messenger.premium.footnote'),
+              style: TextStyle(
+                  color: context.xaneoTextSecondary,
+                  fontSize: 11 * scale,
+                  height: 1.4),
+            ),
+            SizedBox(height: 16 * scale),
+            _buildActions(l10n),
+          ] else if (_status != null)
+            _buildMessageBanner(
+              text: l10n.text('messenger.premium.paymentUnavailable'),
+              color: context.xaneoTextPrimary,
+              icon: Icons.pause_circle_outline_rounded,
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildPlanCard({
-    required String plan,
-    required String title,
-    required String price,
-    required String perPeriod,
-    required String note,
-    String? badge,
-    required bool isSelected,
-    required bool isDark,
-  }) {
-    return GestureDetector(
-      onTap: () => setState(() => _selectedPlan = plan),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? (isDark
-                  ? Colors.white.withValues(alpha: 0.07)
-                  : Colors.white)
-              : (isDark
-                  ? Colors.white.withValues(alpha: 0.025)
-                  : const Color(0xFFFAFAFA)),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: isSelected
-                ? (isDark ? Colors.white : const Color(0xFF18181B))
-                : (isDark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : const Color(0xFFE4E4E7)),
-            width: isSelected ? 1.5 : 1,
-          ),
-          boxShadow: isSelected && !isDark
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.04),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+  Widget _buildPlans(XbSubscriptionLocalizations l10n, double scale) {
+    Widget tile(String plan, {required bool yearly}) => XbPlanTile(
+          title: l10n.text(yearly
+              ? 'messenger.premium.planYear'
+              : 'messenger.premium.planMonth'),
+          price: '${_prices[plan]} ₽',
+          period: l10n.text(yearly
+              ? 'messenger.premium.per365Days'
+              : 'messenger.premium.perThirtyDays'),
+          note: l10n.text(yearly
+              ? 'messenger.premium.yearSavings'
+              : 'messenger.premium.oneTimePayment'),
+          selected: _selectedPlan == plan,
+          onTap: _isProcessingAction
+              ? null
+              : () => setState(() => _selectedPlan = plan),
+          scale: scale,
+        );
+    final month = tile('month', yearly: false);
+    final year = tile('year', yearly: true);
+    final gap = 10 * scale;
+    return Semantics(
+      container: true,
+      label: l10n.text('messenger.premium.planChoice'),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 285 * scale ||
+              MediaQuery.textScalerOf(context).scale(12 * scale) > 17 * scale) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [month, SizedBox(height: gap), year],
+            );
+          }
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                    color: isDark
-                        ? (isSelected ? Colors.white : Colors.white70)
-                        : (isSelected
-                            ? const Color(0xFF18181B)
-                            : const Color(0xFF52525B)),
-                  ),
-                ),
-                if (badge != null)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? const Color(0xFF064E3B).withValues(alpha: 0.45)
-                          : const Color(0xFFECFDF5),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: isDark
-                            ? const Color(0xFF059669).withValues(alpha: 0.35)
-                            : const Color(0xFFA7F3D0),
-                      ),
-                    ),
-                    child: Text(
-                      badge,
-                      style: TextStyle(
-                        fontSize: 9,
-                        fontWeight: FontWeight.w600,
-                        color: isDark
-                            ? const Color(0xFF34D399)
-                            : const Color(0xFF047857),
-                      ),
-                    ),
-                  ),
+                Expanded(child: month),
+                SizedBox(width: gap),
+                Expanded(child: year)
               ],
             ),
-            const SizedBox(height: 6),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(
-                  price,
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
-                    color: isDark ? Colors.white : const Color(0xFF09090B),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  perPeriod,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark ? Colors.white60 : const Color(0xFF71717A),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 5),
-            Text(
-              note,
-              style: TextStyle(
-                fontSize: 10,
-                color: isDark ? Colors.white54 : const Color(0xFF71717A),
-                height: 1.3,
-              ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
+          );
+        },
       ),
-    );
-  }
-
-  Widget _buildBenefitRow({
-    required IconData icon,
-    required String title,
-    required String sub,
-    required bool isDark,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : Colors.black.withValues(alpha: 0.04),
-            border: Border.all(
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.08)
-                  : Colors.black.withValues(alpha: 0.04),
-            ),
-          ),
-          child: Center(
-            child: Icon(
-              icon,
-              size: 15,
-              color: isDark ? Colors.white : const Color(0xFF18181B),
-            ),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white : const Color(0xFF18181B),
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                sub,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: isDark ? Colors.white60 : const Color(0xFF71717A),
-                  height: 1.35,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 
   Widget _buildActiveSubscriptionBanner(
     XbSubscriptionLocalizations l10n,
-    bool isDark,
   ) {
     final status = _status!;
     String dateStr = '';
     if (status.activeUntil != null) {
       final d = status.activeUntil!;
       dateStr =
-          '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year}';
+          '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
     }
 
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFF10B981).withValues(alpha: 0.12),
+        color: context.xaneoSurfaceElevated,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: const Color(0xFF10B981).withValues(alpha: 0.3),
+          color: context.xaneoDivider,
         ),
       ),
       child: Row(
@@ -711,9 +445,7 @@ class _MobileXbSubscriptionModalState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  status.isTestActive
-                      ? l10n.text('messenger.premium.sandboxActive')
-                      : l10n.text('messenger.premium.renewalEnabled'),
+                  l10n.text('messenger.premium.title'),
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
@@ -743,14 +475,14 @@ class _MobileXbSubscriptionModalState
     XbSubscriptionLocalizations l10n,
     bool isDark,
   ) {
-    final isPaid = _status?.checkoutPaid == true && _status?.isActive == true;
+    final isPaid = _status?.isActive == true;
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: context.xaneoSurfaceElevated,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: context.xaneoDivider),
+        border: Border.all(color: xbLine),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -796,7 +528,6 @@ class _MobileXbSubscriptionModalState
             ),
           ),
           const SizedBox(height: 14),
-
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -816,19 +547,13 @@ class _MobileXbSubscriptionModalState
             ),
             child: Row(
               children: [
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: isPaid
-                      ? const Icon(Icons.check,
-                          color: Color(0xFF10B981), size: 16)
-                      : CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            isDark ? Colors.white70 : const Color(0xFF18181B),
-                          ),
-                        ),
-                ),
+                if (isPaid)
+                  Icon(Icons.check, color: const Color(0xFF10B981), size: 16)
+                else
+                  XbLoadingMark(
+                    animationsEnabled:
+                        context.watch<AppearanceProvider>().animationsEnabled,
+                  ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -848,24 +573,9 @@ class _MobileXbSubscriptionModalState
             ),
           ),
           const SizedBox(height: 16),
-
-          if (_checkoutUrl != null && !isPaid) ...[
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: isDark ? Colors.white : const Color(0xFF09090B),
-                foregroundColor: isDark ? const Color(0xFF09090B) : Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 13),
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              onPressed: () {
-                final uri = Uri.tryParse(_checkoutUrl!);
-                if (uri != null) {
-                  launchUrl(uri, mode: LaunchMode.externalApplication);
-                }
-              },
+          if (_checkout?.payUrl case final Uri payUrl when !isPaid) ...[
+            FilledButton(
+              onPressed: _isOpeningPayment ? null : () => _openPayment(payUrl),
               child: Text(
                 l10n.text('messenger.premium.payNow'),
                 style: const TextStyle(
@@ -876,18 +586,7 @@ class _MobileXbSubscriptionModalState
             ),
             const SizedBox(height: 8),
           ],
-
-          OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              foregroundColor: isDark ? Colors.white : const Color(0xFF09090B),
-              side: BorderSide(
-                color: isDark ? Colors.white.withValues(alpha: 0.15) : const Color(0xFFE4E4E7),
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
+          TextButton(
             onPressed: () => _loadStatus(),
             child: Text(
               l10n.text('messenger.premium.checkStatus'),
@@ -898,7 +597,6 @@ class _MobileXbSubscriptionModalState
             ),
           ),
           const SizedBox(height: 6),
-
           TextButton(
             onPressed: () => setState(() => _isCheckoutView = false),
             child: Text(
@@ -916,46 +614,44 @@ class _MobileXbSubscriptionModalState
 
   Widget _buildActions(
     XbSubscriptionLocalizations l10n,
-    bool isDark,
   ) {
-    final isAutoRenew = _status?.isAutoRenewActive == true;
-    final canStop = _status?.canStop == true;
-
     final buyLabel = _selectedPlan == 'year'
-        ? l10n.text('messenger.premium.buyYear')
-        : l10n.text('messenger.premium.buy');
-
-    final primaryBg = isDark ? Colors.white : const Color(0xFF09090B);
-    final primaryFg = isDark ? const Color(0xFF09090B) : Colors.white;
+        ? l10n.text('messenger.premium.purchaseYear')
+        : l10n.text('messenger.premium.purchaseMonth');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: primaryBg,
-            foregroundColor: primaryFg,
-            disabledBackgroundColor: isDark
-                ? Colors.white.withValues(alpha: 0.15)
-                : Colors.black.withValues(alpha: 0.15),
-            disabledForegroundColor: isDark
-                ? Colors.white38
-                : Colors.black38,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
+        Text(
+          l10n.text('messenger.premium.paymentCountryNotice'),
+          textAlign: TextAlign.center,
+          style: TextStyle(color: context.xaneoTextSecondary, fontSize: 12),
+        ),
+        const SizedBox(height: 10),
+        if (_status?.receiptEmailRequired == true && _accountReceiptEmail == null)
+          TextField(
+            controller: _receiptEmail,
+            enabled: !_isProcessingAction,
+            keyboardType: TextInputType.emailAddress,
+            autofillHints: const [AutofillHints.email],
+            decoration: InputDecoration(
+                labelText: l10n.text('messenger.premium.receiptEmail')),
           ),
-          onPressed: _isProcessingAction || isAutoRenew ? null : _handleBuy,
+        FilledButton(
+          onPressed: _isProcessingAction ? null : _handleBuy,
           child: _isProcessingAction
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(primaryFg),
-                  ),
+              ? Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    XbLoadingMark(
+                      animationsEnabled:
+                          context.watch<AppearanceProvider>().animationsEnabled,
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
+                        child: Text(
+                            l10n.text('messenger.premium.openingCheckout'))),
+                  ],
                 )
               : Text(
                   buyLabel,
@@ -966,37 +662,18 @@ class _MobileXbSubscriptionModalState
                   ),
                 ),
         ),
-        if (canStop) ...[
-          const SizedBox(height: 8),
-          TextButton(
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFFEF4444),
-              padding: const EdgeInsets.symmetric(vertical: 8),
-            ),
-            onPressed: _isProcessingAction ? null : _handleStopAutoRenewal,
-            child: Text(
-              l10n.text('messenger.premium.stopAutoRenew'),
-              style: const TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
         const SizedBox(height: 4),
         TextButton(
-          style: TextButton.styleFrom(
-            foregroundColor: isDark ? Colors.white54 : const Color(0xFF71717A),
-            padding: const EdgeInsets.symmetric(vertical: 8),
+          onPressed: () => launchUrl(
+            Uri.https('xaneo.ru', '/support/').replace(fragment: 'xb-offer'),
+            mode: LaunchMode.externalApplication,
           ),
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(
-            l10n.text('messenger.premium.later'),
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
+          child: Text(l10n.text('messenger.premium.offerTerms')),
+        ),
+        Text(
+          l10n.text('messenger.premium.paymentProvider'),
+          textAlign: TextAlign.center,
+          style: TextStyle(color: context.xaneoTextSecondary, fontSize: 11),
         ),
       ],
     );
@@ -1006,7 +683,6 @@ class _MobileXbSubscriptionModalState
     required String text,
     required Color color,
     required IconData icon,
-    required bool isDark,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),

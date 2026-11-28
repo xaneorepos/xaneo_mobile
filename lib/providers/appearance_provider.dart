@@ -209,15 +209,17 @@ class AppearanceProvider extends ChangeNotifier {
     await prefs.setBool(_darkModeKey, value);
   }
 
-  Future<void> importXnx(String source) async {
+  Future<void> importXnx(String source, {bool applyDefaultMode = true}) async {
     final parsed = XnxTheme.parse(source);
     final loadedFont = await XnxFontLoader.load(parsed);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_xnxKey, source);
     _xnxTheme = parsed;
     _customFontFamily = loadedFont;
-    _isDarkMode = parsed.defaultMode == 'dark';
-    await prefs.setBool(_darkModeKey, _isDarkMode);
+    if (applyDefaultMode) {
+      _isDarkMode = parsed.defaultMode == 'dark';
+      await prefs.setBool(_darkModeKey, _isDarkMode);
+    }
     notifyListeners();
   }
 
@@ -235,5 +237,12 @@ class AppearanceProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_animationsKey, value);
+  }
+}
+
+extension AppearanceInterfaceTheme on AppearanceProvider {
+  XnxTheme? get interfaceXnxTheme {
+    final theme = xnxTheme;
+    return theme?.isToastOnly == true ? null : theme;
   }
 }

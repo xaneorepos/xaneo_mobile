@@ -23,10 +23,25 @@ import 'archived_chats_screen.dart';
 import '../../widgets/common/premium_page_route.dart';
 import '../../widgets/common/global_search_modal.dart';
 import '../../widgets/common/chat_context_menu.dart';
+import '../../widgets/xb_display_name.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
+import '../../widgets/common/custom_toast.dart';
 
 class ChatListScreen extends StatefulWidget {
-  const ChatListScreen({super.key});
+  const ChatListScreen({
+    super.key,
+    this.selectedChatId,
+    this.onOpenChat,
+    this.onChatRemoved,
+    this.onOpenMenu,
+    this.onOpenArchive,
+  });
+
+  final String? selectedChatId;
+  final bool Function(ChatModel)? onOpenChat;
+  final ValueChanged<String>? onChatRemoved;
+  final ValueChanged<BuildContext>? onOpenMenu;
+  final VoidCallback? onOpenArchive;
 
   @override
   State<ChatListScreen> createState() => _ChatListScreenState();
@@ -37,6 +52,8 @@ class _ChatListScreenState extends State<ChatListScreen>
   late final ChatService _chatService;
   late final GroupChannelService _groupChannelService;
   late final LocalChatRepository _localChatRepo;
+  late final Stream<List<ChatModel>> _activeChats;
+  late final Stream<List<ChatModel>> _archivedChats;
   bool _isLoadingSync = true;
   bool _isSyncInProgress = false;
   String? _error;
@@ -61,6 +78,9 @@ class _ChatListScreenState extends State<ChatListScreen>
       ValueNotifier<double>(0.0);
   final Set<String> _animatedChatIds = {};
 
+  bool get _tablet => widget.onOpenMenu != null;
+  bool get _archiveVisible => _tablet || _isArchiveRowVisible;
+
   @override
   bool get wantKeepAlive => true;
 
@@ -74,6 +94,8 @@ class _ChatListScreenState extends State<ChatListScreen>
 
     // Инициализируем сервисы синхронно для работы StreamBuilder в первом кадре
     _localChatRepo = context.read<LocalChatRepository>();
+    _activeChats = _localChatRepo.watchAllChats();
+    _archivedChats = _localChatRepo.watchArchivedChats();
     final apiClient = context.read<ApiClient>();
     _chatService = ChatService(apiClient: apiClient);
     _groupChannelService = GroupChannelService(apiClient: apiClient);
@@ -91,7 +113,7 @@ class _ChatListScreenState extends State<ChatListScreen>
   }
 
   void _onScroll() {
-    if (!mounted) return;
+    if (!mounted || _tablet) return;
     final offset = _scrollController.offset;
 
     // Мгновенно фиксируем появление архива, если оттянули полностью (до упора в -78px)
@@ -185,6 +207,7 @@ class _ChatListScreenState extends State<ChatListScreen>
     }
 
     try {
+      final settingsRevision = _localChatRepo.chatSettingsRevision;
       final chats = await _chatService.getChats();
       if (!mounted) return;
 
@@ -253,7 +276,10 @@ class _ChatListScreenState extends State<ChatListScreen>
       );
 
       // Сохраняем расшифрованные чаты в локальную БД
-      await _localChatRepo.syncChatsSnapshot(decryptedChats);
+      await _localChatRepo.syncChatsSnapshot(
+        decryptedChats,
+        settingsRevision: settingsRevision,
+      );
 
       if (mounted && _isLoadingSync) {
         setState(() {
@@ -339,6 +365,7 @@ class _ChatListScreenState extends State<ChatListScreen>
         final chatId = event['chat_id']?.toString() ?? event['id']?.toString();
         if (chatId != null && chatId.isNotEmpty) {
           await _localChatRepo.deleteChatByServerId(chatId);
+          if (mounted) widget.onChatRemoved?.call(chatId);
         } else {
           _syncChats(silent: true);
         }
@@ -357,7 +384,8 @@ class _ChatListScreenState extends State<ChatListScreen>
 
   Future<void> _applyMessagesReadEvent(Map<String, dynamic> event) async {
     final chatId = event['chat_id']?.toString() ?? event['id']?.toString();
-    final newUnreadCount = (event['unread_count'] as num?)?.toInt() ?? 0;
+    final newUnreadCount = int.tryParse(event['unread_count'].toString());
+    if (newUnreadCount == null) return;
 
     if (chatId != null && chatId.isNotEmpty) {
       final existing = await _localChatRepo.getChatByServerId(chatId);
@@ -502,9 +530,8 @@ class _ChatListScreenState extends State<ChatListScreen>
     }
 
     final cryptoService = context.read<CryptoService>();
-    var decrypted =
-        await cryptoService.decryptChatMessage(encryptedText, chatId,
-            message: event);
+    var decrypted = await cryptoService
+        .decryptChatMessage(encryptedText, chatId, message: event);
 
     // If decryption returned null, attempt a forced key reload and retry decryption
     if (decrypted == null) {
@@ -736,13 +763,14 @@ class _ChatListScreenState extends State<ChatListScreen>
   Widget build(BuildContext context) {
     super.build(context);
     return StreamBuilder<List<ChatModel>>(
-      stream: _localChatRepo.watchArchivedChats(),
+      stream: _archivedChats,
       builder: (context, archivedSnapshot) {
         final archivedChats = archivedSnapshot.data ?? [];
         final showArchiveRow = archivedChats.isNotEmpty &&
             _searchQuery.isEmpty &&
-            _selectedCategory == 'all';
-        final topOffset = MediaQuery.of(context).padding.top + 122.0;
+            (_tablet || _selectedCategory == 'all');
+        final topOffset =
+            MediaQuery.of(context).padding.top + (_tablet ? 70.0 : 122.0);
 
         return Container(
           color: Theme.of(context).scaffoldBackgroundColor,
@@ -758,7 +786,7 @@ class _ChatListScreenState extends State<ChatListScreen>
                 valueListenable: _pullDistanceNotifier,
                 builder: (context, pullDistance, _) {
                   if (!showArchiveRow ||
-                      _isArchiveRowVisible ||
+                      _archiveVisible ||
                       pullDistance <= 0.0) {
                     return const SizedBox.shrink();
                   }
@@ -807,9 +835,11 @@ class _ChatListScreenState extends State<ChatListScreen>
     return RepaintBoundary(
       child: Container(
         decoration: BoxDecoration(
-          color: context.isDarkTheme
-              ? const Color(0xF2121218)
-              : const Color(0xF2F7F7F8),
+          color: _tablet
+              ? context.xaneoSurface.withValues(alpha: .95)
+              : context.isDarkTheme
+                  ? const Color(0xF2121218)
+                  : const Color(0xF2F7F7F8),
           border: Border(
             bottom: BorderSide(
               color: context.xaneoDivider,
@@ -832,9 +862,10 @@ class _ChatListScreenState extends State<ChatListScreen>
                 child: _buildHeaderContent(),
               ),
             ),
-            const SizedBox(height: 14),
-            // Фильтры категорий
-            _buildCategoryFilters(),
+            if (!_tablet) ...[
+              const SizedBox(height: 14),
+              _buildCategoryFilters(),
+            ],
           ],
         ),
       ),
@@ -842,6 +873,37 @@ class _ChatListScreenState extends State<ChatListScreen>
   }
 
   Widget _buildHeaderContent() {
+    final strings = AppLocalizations.of(context)!;
+    final search = _buildHeaderButton(
+      tooltip: strings.search,
+      child: FaIcon(
+        FontAwesomeIcons.magnifyingGlass,
+        color: context.xaneoTextPrimary,
+        size: 14,
+      ),
+      onTap: () => GlobalSearchModal.show(
+        context: context,
+        chatService: _chatService,
+        localChatRepo: _localChatRepo,
+        authProvider: context.read<AuthProvider>(),
+        onOpenChat: widget.onOpenChat,
+      ),
+    );
+    final create = _buildHeaderButton(
+      tooltip: strings.sozdatNovyyChat_fd41,
+      child: FaIcon(
+        FontAwesomeIcons.plus,
+        color: context.xaneoTextPrimary,
+        size: 15,
+      ),
+      onTap: () => CreateOptionsModal.show(
+        context: context,
+        chatService: _chatService,
+        groupChannelService: _groupChannelService,
+        localChatRepo: _localChatRepo,
+        onOpenChat: widget.onOpenChat,
+      ),
+    );
     return Stack(
       alignment: Alignment.center,
       children: [
@@ -854,39 +916,22 @@ class _ChatListScreenState extends State<ChatListScreen>
             ignoring: _isSearching,
             child: Row(
               children: [
-                _buildTitleText(),
-                const Spacer(),
-                _buildHeaderButton(
-                  child: FaIcon(
-                    FontAwesomeIcons.magnifyingGlass,
-                    color: context.xaneoTextPrimary,
-                    size: 14,
+                if (widget.onOpenMenu case final openMenu?) ...[
+                  Builder(
+                    builder: (anchor) => _buildHeaderButton(
+                      tooltip:
+                          MaterialLocalizations.of(context).showMenuTooltip,
+                      onTap: () => openMenu(anchor),
+                      child: Icon(Icons.menu_rounded,
+                          size: 20, color: context.xaneoTextPrimary),
+                    ),
                   ),
-                  onTap: () {
-                    GlobalSearchModal.show(
-                      context: context,
-                      chatService: _chatService,
-                      localChatRepo: _localChatRepo,
-                      authProvider: context.read<AuthProvider>(),
-                    );
-                  },
-                ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(child: _buildTitleText()),
+                _tablet ? create : search,
                 const SizedBox(width: 8),
-                _buildHeaderButton(
-                  child: FaIcon(
-                    FontAwesomeIcons.plus,
-                    color: context.xaneoTextPrimary,
-                    size: 15,
-                  ),
-                  onTap: () {
-                    CreateOptionsModal.show(
-                      context: context,
-                      chatService: _chatService,
-                      groupChannelService: _groupChannelService,
-                      localChatRepo: _localChatRepo,
-                    );
-                  },
-                ),
+                _tablet ? search : create,
               ],
             ),
           ),
@@ -1002,10 +1047,11 @@ class _ChatListScreenState extends State<ChatListScreen>
   Widget _buildHeaderButton({
     required Widget child,
     required VoidCallback onTap,
+    String? tooltip,
   }) {
-    return Container(
-      width: 40,
-      height: 40,
+    final button = Container(
+      width: _tablet ? 44 : 40,
+      height: _tablet ? 44 : 40,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: context.xaneoOverlay(0.05),
@@ -1025,6 +1071,7 @@ class _ChatListScreenState extends State<ChatListScreen>
         ),
       ),
     );
+    return tooltip == null ? button : Tooltip(message: tooltip, child: button);
   }
 
   Widget _buildTitleText() {
@@ -1052,13 +1099,9 @@ class _ChatListScreenState extends State<ChatListScreen>
       child: Text(
         title,
         key: ValueKey<String>(title),
-        style: TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.bold,
-          color: textColor,
-          fontFamily: null,
-          letterSpacing: -0.5,
-        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: AppStyles.mainScreenTitle.copyWith(color: textColor),
       ),
     );
   }
@@ -1141,53 +1184,32 @@ class _ChatListScreenState extends State<ChatListScreen>
   }
 
   Future<void> _archiveChat(ChatModel chat) async {
-    // 1. Оптимистичное локальное обновление UI
-    await _localChatRepo.updateArchiveStatus(chat.id, true);
-    await _localChatRepo.updateChatSettings(
+    final success = await _localChatRepo.setChatArchived(
       chat.id,
-      isPinned: false,
-      isMuted: true,
-    );
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-              '${AppLocalizations.of(context)?.toArchive ?? 'Archive'}: "${chat.name}"'),
-          duration: Duration(seconds: 2),
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: context.xaneoSurfaceElevated,
-          action: SnackBarAction(
-            label: (AppLocalizations.of(context)?.otmena_987b ?? 'Fallback'),
-            textColor: context.xaneoTextPrimary,
-            onPressed: () async {
-              await _localChatRepo.updateArchiveStatus(chat.id, false);
-              await _chatService.archiveChat(chat.id, false);
-            },
-          ),
-        ),
-      );
-    }
-
-    // 2. Отправка запроса на сервер
-    final success = await _chatService.archiveChat(chat.id, true);
-    if (!success) {
-      await _localChatRepo.updateArchiveStatus(chat.id, false);
-      await _localChatRepo.updateChatSettings(
-        chat.id,
-        isPinned: chat.isPinned,
-        isMuted: chat.isMuted,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                (AppLocalizations.of(context)?.neUdalosArhivirovatChatNa_36aa ??
-                    'Fallback')),
-            backgroundColor: AppStyles.errorColor,
-          ),
+      true,
+      sync: (archived) => _chatService.archiveChat(chat.id, archived),
+      onLocalCommit: (undo) {
+        if (!mounted) return;
+        widget.onChatRemoved?.call(chat.id);
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.toArchive ?? 'Archive'}: "${chat.name}"',
+          type: ToastType.success,
+          duration: const Duration(seconds: 2),
+          actionLabel: AppLocalizations.of(context)?.otmena_987b ?? 'Fallback',
+          onAction: () async {
+            if (!await undo() && mounted) _showChatActionError();
+          },
         );
-      }
+      },
+    );
+    if (!success && mounted) {
+      CustomToast.show(
+        context,
+        AppLocalizations.of(context)?.neUdalosArhivirovatChatNa_36aa ??
+            'Fallback',
+        type: ToastType.error,
+      );
     }
   }
 
@@ -1219,21 +1241,21 @@ class _ChatListScreenState extends State<ChatListScreen>
   }
 
   Future<void> _setPinned(ChatModel chat, bool isPinned) async {
-    final success = await _chatService.pinChat(chat.id, isPinned);
-    if (success) {
-      await _localChatRepo.updateChatSettings(chat.id, isPinned: isPinned);
-      return;
-    }
-    _showChatActionError();
+    final success = await _localChatRepo.setChatSettings(
+      chat.id,
+      isPinned: isPinned,
+      sync: () => _chatService.pinChat(chat.id, isPinned),
+    );
+    if (!success && mounted) _showChatActionError();
   }
 
   Future<void> _setMuted(ChatModel chat, bool isMuted) async {
-    final success = await _chatService.muteChat(chat.id, isMuted);
-    if (success) {
-      await _localChatRepo.updateChatSettings(chat.id, isMuted: isMuted);
-      return;
-    }
-    _showChatActionError();
+    final success = await _localChatRepo.setChatSettings(
+      chat.id,
+      isMuted: isMuted,
+      sync: () => _chatService.muteChat(chat.id, isMuted),
+    );
+    if (!success && mounted) _showChatActionError();
   }
 
   String _chatType(ChatModel chat) {
@@ -1287,16 +1309,16 @@ class _ChatListScreenState extends State<ChatListScreen>
       return;
     }
     await _localChatRepo.deleteChatByServerId(chat.id);
+    if (mounted) widget.onChatRemoved?.call(chat.id);
     await _syncChats(silent: true);
   }
 
   void _showChatActionError() {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(AppLocalizations.of(context)!.serverError),
-        backgroundColor: AppStyles.errorColor,
-      ),
+    CustomToast.show(
+      context,
+      AppLocalizations.of(context)!.serverError,
+      type: ToastType.error,
     );
   }
 
@@ -1314,9 +1336,13 @@ class _ChatListScreenState extends State<ChatListScreen>
       color: Colors.transparent,
       child: InkWell(
         onTap: () {
+          if (widget.onOpenArchive case final open?) {
+            open();
+            return;
+          }
           Navigator.of(context).push(
             PremiumPageRoute(
-              page: const ArchivedChatsScreen(),
+              page: ArchivedChatsScreen(onOpenChat: widget.onOpenChat),
               transitionType: PremiumTransitionType.archivedReveal,
             ),
           );
@@ -1349,6 +1375,8 @@ class _ChatListScreenState extends State<ChatListScreen>
                         (AppLocalizations.of(context)
                                 ?.arhivirovannyeChaty_d990 ??
                             'Fallback'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w600,
@@ -1417,7 +1445,7 @@ class _ChatListScreenState extends State<ChatListScreen>
       List<ChatModel> archivedChats, bool showArchiveRow, double topOffset) {
     return RepaintBoundary(
       child: StreamBuilder<List<ChatModel>>(
-        stream: _localChatRepo.watchAllChats(),
+        stream: _activeChats,
         builder: (context, snapshot) {
           if (!snapshot.hasData && _isLoadingSync) {
             return Padding(
@@ -1472,13 +1500,13 @@ class _ChatListScreenState extends State<ChatListScreen>
 
           for (final c in chats) {
             // 1. Фильтрация по категории
-            if (_selectedCategory == 'personal') {
+            if (!_tablet && _selectedCategory == 'personal') {
               if (!c.isPersonal || c.isFavorites) continue;
-            } else if (_selectedCategory == 'groups') {
+            } else if (!_tablet && _selectedCategory == 'groups') {
               if (!c.isGroup) continue;
-            } else if (_selectedCategory == 'channels') {
+            } else if (!_tablet && _selectedCategory == 'channels') {
               if (!c.isChannel) continue;
-            } else if (_selectedCategory == 'favorites') {
+            } else if (!_tablet && _selectedCategory == 'favorites') {
               if (!c.isFavorites &&
                   c.id != 'favorites' &&
                   c.name !=
@@ -1560,8 +1588,8 @@ class _ChatListScreenState extends State<ChatListScreen>
           sortedChats.addAll(pinnedChats);
           sortedChats.addAll(regularChats);
 
-          final listLength = sortedChats.length +
-              (showArchiveRow && _isArchiveRowVisible ? 1 : 0);
+          final listLength =
+              sortedChats.length + (showArchiveRow && _archiveVisible ? 1 : 0);
 
           return RefreshIndicator(
             onRefresh: _syncChats,
@@ -1570,7 +1598,7 @@ class _ChatListScreenState extends State<ChatListScreen>
             backgroundColor: AppStyles.inputBackgroundColor,
             notificationPredicate: (notification) {
               final hasArchivedChats = archivedChats.isNotEmpty;
-              if (hasArchivedChats && !_isArchiveRowVisible) {
+              if (hasArchivedChats && !_archiveVisible) {
                 return false;
               }
               return notification.depth == 0;
@@ -1579,7 +1607,7 @@ class _ChatListScreenState extends State<ChatListScreen>
               onNotification: (ScrollNotification notification) {
                 if (notification is ScrollEndNotification) {
                   final offset = _scrollController.offset;
-                  if (offset < -70.0 && !_isArchiveRowVisible) {
+                  if (offset < -70.0 && !_archiveVisible) {
                     setState(() {
                       _isArchiveRowVisible = true;
                     });
@@ -1596,17 +1624,17 @@ class _ChatListScreenState extends State<ChatListScreen>
                 child: ListView.builder(
                   controller: _scrollController,
                   physics: ArchiveRevealScrollPhysics(
-                    isArchiveVisible: _isArchiveRowVisible,
+                    isArchiveVisible: _archiveVisible,
                     parent: const AlwaysScrollableScrollPhysics(),
                   ),
                   itemExtent: 79.0, // Fixed height for O(1) layout
                   padding: EdgeInsets.only(
                     top: topOffset,
-                    bottom: 100, // Отступ под нижнюю панель навигации
+                    bottom: _tablet ? 12 : 100,
                   ),
                   itemCount: listLength,
                   itemBuilder: (context, index) {
-                    if (showArchiveRow && _isArchiveRowVisible) {
+                    if (showArchiveRow && _archiveVisible) {
                       if (index == 0) {
                         return SizedBox(
                           height: 78.0,
@@ -1661,7 +1689,11 @@ class _ChatListScreenState extends State<ChatListScreen>
     return Dismissible(
       key: ValueKey('active_${chat.id}'),
       direction: DismissDirection.endToStart,
-      onDismissed: (direction) => _archiveChat(chat),
+      confirmDismiss: (_) async {
+        // The list stream removes the row on commit.
+        await _archiveChat(chat);
+        return false;
+      },
       background: Container(
         color: Color(0xFF6366F1), // Indigo/Premium violet-blue
         alignment: Alignment.centerRight,
@@ -1708,10 +1740,11 @@ class _ChatListScreenState extends State<ChatListScreen>
   }
 
   Widget _buildChatItemContent(ChatModel chat) {
-    return Material(
+    final tile = Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: () async {
+          if (widget.onOpenChat?.call(chat) == true) return;
           await Navigator.of(context).push(
             PremiumPageRoute(
               page: ChatScreen(chat: chat),
@@ -1773,8 +1806,10 @@ class _ChatListScreenState extends State<ChatListScreen>
                             const SizedBox(width: 5),
                           ],
                           Expanded(
-                            child: Text(
+                            child: XbDisplayName(
                               localizedChatName(context, chat),
+                              dio: context.read<ApiClient?>()?.dio,
+                              person: chat.isPersonal ? chat.otherUser : null,
                               style: TextStyle(
                                 fontSize: 15.5,
                                 fontWeight: chat.unreadCount > 0
@@ -1864,6 +1899,28 @@ class _ChatListScreenState extends State<ChatListScreen>
             ),
           ), // Close IgnorePointer
         ),
+      ),
+    );
+    if (widget.selectedChatId != chat.id) return tile;
+    return Semantics(
+      selected: true,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            left: 7,
+            right: 7,
+            top: 7,
+            bottom: 7,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: context.xaneoOverlay(.06),
+                border: Border.all(color: context.xaneoDivider),
+                borderRadius: BorderRadius.circular(context.xaneoRadius(13)),
+              ),
+            ),
+          ),
+          tile,
+        ],
       ),
     );
   }

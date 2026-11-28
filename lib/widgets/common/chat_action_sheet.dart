@@ -7,24 +7,29 @@ class ChatSheetAction {
   const ChatSheetAction({
     required this.icon,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     required this.onSelected,
   });
 
   final IconData icon;
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final VoidCallback onSelected;
 }
 
 /// Shared appearance for attachment and call menus in a chat.
 class ChatActionSheet extends BaseCustomModal {
-  const ChatActionSheet({super.key, required this.actions});
+  const ChatActionSheet({
+    super.key,
+    required this.actions,
+  });
 
   final List<ChatSheetAction> actions;
 
-  static Future<void> show(BuildContext context,
-      {required List<ChatSheetAction> actions}) {
+  static Future<void> show(
+    BuildContext context, {
+    required List<ChatSheetAction> actions,
+  }) {
     return BaseCustomModal.show<void>(
       context: context,
       child: ChatActionSheet(actions: actions),
@@ -41,12 +46,13 @@ class _ChatActionSheetState extends BaseCustomModalState<ChatActionSheet> {
 
   @override
   Widget buildContent(BuildContext context, ScrollController scrollController) {
+    final actions = widget.actions;
     return SingleChildScrollView(
       controller: scrollController,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (var index = 0; index < widget.actions.length; index++) ...[
+          for (var index = 0; index < actions.length; index++) ...[
             if (index > 0) Divider(color: context.xaneoDivider, height: 1),
             ListTile(
               leading: Container(
@@ -55,19 +61,21 @@ class _ChatActionSheetState extends BaseCustomModalState<ChatActionSheet> {
                   color: context.xaneoOverlay(0.05),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(widget.actions[index].icon,
-                    color: context.xaneoTextPrimary),
+                child:
+                    Icon(actions[index].icon, color: context.xaneoTextPrimary),
               ),
-              title: Text(widget.actions[index].title,
+              title: Text(actions[index].title,
                   style: TextStyle(
                       color: context.xaneoTextPrimary,
                       fontWeight: FontWeight.w600)),
-              subtitle: Text(widget.actions[index].subtitle,
-                  style:
-                      TextStyle(color: context.xaneoTextMuted, fontSize: 12)),
+              subtitle: switch (actions[index].subtitle) {
+                final subtitle? => Text(subtitle,
+                    style: Theme.of(context).listTileTheme.subtitleTextStyle),
+                null => null,
+              },
               onTap: () {
                 Navigator.of(context).pop();
-                widget.actions[index].onSelected();
+                actions[index].onSelected();
               },
             ),
           ],

@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:provider/provider.dart';
 
 import '../../config/app_config.dart';
 import '../../services/runtime_translations.dart';
 import '../../styles/app_styles.dart';
+import '../xb_display_name.dart';
+import '../../services/api/api_client.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 
 typedef ForwardTargetLoader = Future<List<Map<String, dynamic>>> Function();
 typedef ForwardTargetHandler = Future<void> Function(
@@ -121,14 +125,9 @@ class _ForwardMessageModalState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          strings.title,
-          style: TextStyle(
-            color: context.xaneoTextPrimary,
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.4,
-          ),
+        MobileModalHeader(
+          title: Text(strings.title),
+          trailing: const MobileModalCloseButton(),
         ),
         const SizedBox(height: 16),
         TextField(
@@ -138,23 +137,8 @@ class _ForwardMessageModalState
           style: TextStyle(color: context.xaneoTextPrimary),
           decoration: InputDecoration(
             hintText: strings.search,
-            hintStyle: TextStyle(color: context.xaneoTextMuted),
             prefixIcon:
                 Icon(Icons.search_rounded, color: context.xaneoTextMuted),
-            filled: true,
-            fillColor: context.xaneoOverlay(0.06),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide(color: context.xaneoDivider),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide(color: context.xaneoDivider),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide(color: context.xaneoTextPrimary),
-            ),
           ),
         ),
         const SizedBox(height: 10),
@@ -176,9 +160,6 @@ class _ForwardMessageModalState
                 ),
                 Switch.adaptive(
                   value: _showAttribution,
-                  activeThumbColor: context.xaneoTextPrimary,
-                  activeTrackColor:
-                      context.xaneoTextPrimary.withValues(alpha: 0.28),
                   onChanged: _sending
                       ? null
                       : (value) => setState(() => _showAttribution = value),
@@ -225,8 +206,13 @@ class _ForwardMessageModalState
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14)),
                           leading: _ForwardAvatar(target: target),
-                          title: Text(
+                          title: XbDisplayName(
                             name,
+                            dio: context.read<ApiClient?>()?.dio,
+                            person:
+                                type == 'personal' && target['person'] is Map
+                                    ? target['person'] as Map
+                                    : null,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(

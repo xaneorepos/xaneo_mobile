@@ -211,6 +211,10 @@ void main() {
   });
   testWidgets('closing the scheduling dialog does not create anything',
       (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     var requests = 0;
     bool? saved;
     final submission = ScheduledSubmission(
@@ -349,7 +353,7 @@ void main() {
                       showScheduledMessages(context,
                           api: api,
                           chatId: 'personal_1_2',
-                          seal: (text) async =>
+                          seal: (text, _) async =>
                               {'encrypted_text': 'ENC:$text', 'signature': ''},
                           decrypt: (_) async => 'old text',
                           foreground: Colors.black,

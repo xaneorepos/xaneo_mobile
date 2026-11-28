@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import 'base_call_screen.dart';
 import '../../styles/app_styles.dart';
 import '../../services/webrtc/call_manager.dart';
+import '../../services/api/api_client.dart';
+import '../../widgets/xb_display_name.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
 /// Экран активного ГРУППОВОГО звонка для мобильной версии
@@ -155,6 +157,7 @@ class _GroupActiveCallScreenState
     if (participantsMap.isNotEmpty) {
       participantsMap.forEach((uid, pData) {
         participantTiles.add(_buildParticipantCard(
+          userId: uid.toString(),
           name: pData['name']?.toString() ??
               '${AppLocalizations.of(context)?.uchastnik_cffb ?? 'Participant'} $uid',
           isLocal: false,
@@ -195,6 +198,7 @@ class _GroupActiveCallScreenState
   /// Мобильная карточка участника
   Widget _buildParticipantCard({
     required String name,
+    String? userId,
     required bool isLocal,
     required bool isVideoOn,
     required String? avatar,
@@ -250,13 +254,17 @@ class _GroupActiveCallScreenState
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
+                      ConstrainedBox(constraints: const BoxConstraints(maxWidth: 120), child: XbCallDisplayName(
                         name,
+                        dio: context.read<ApiClient?>()?.dio,
+                        userId: userId,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: context.xaneoTextPrimary,
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                        ),
+                        )),
                       ),
                       if (isLocal) ...[
                         const SizedBox(width: 4),

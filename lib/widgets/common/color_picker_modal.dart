@@ -8,6 +8,8 @@ import '../../models/message_color_presets.dart';
 import '../../l10n/app_localizations.dart';
 import '../../styles/app_styles.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
+import 'inline_dropdown.dart';
 
 class MobileColorPickerModal extends BaseCustomModal {
   final String title;
@@ -69,7 +71,9 @@ class _MobileColorPickerModalState
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        _header(context, widget.title),
+        MobileModalHeader(
+            title: Text(widget.title),
+            trailing: const MobileModalCloseButton()),
         const SizedBox(height: 10),
         Center(
           child: SizedBox(
@@ -126,9 +130,6 @@ class _MobileColorPickerModalState
                       isDense: true,
                       prefixText: '#',
                       labelText: 'HEX',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
                     ),
                     onChanged: _applyHex,
                   ),
@@ -141,7 +142,7 @@ class _MobileColorPickerModalState
         Row(
           children: [
             Expanded(
-              child: OutlinedButton(
+              child: TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: Text(l10n.cancel),
               ),
@@ -431,98 +432,74 @@ class _MobileGradientPickerModalState
   @override
   Widget buildContent(BuildContext context, ScrollController scrollController) {
     final l10n = AppLocalizations.of(context)!;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _header(context, l10n.customGradient),
-        const SizedBox(height: 14),
-        Container(
-          height: 72,
-          decoration: BoxDecoration(
-            gradient: GradientSpec(
-              color1: _first,
-              color2: _second,
-              direction: _direction,
-            ).toLinearGradient(),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: context.xaneoDivider),
-          ),
-        ),
-        const SizedBox(height: 14),
-        Row(
-          children: [
-            Expanded(
-              child: _colorButton(
-                l10n.colorOne,
-                _first,
-                () => _pickColor(true),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _colorButton(
-                l10n.colorTwo,
-                _second,
-                () => _pickColor(false),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        DropdownButtonFormField<GradientDirection>(
-          initialValue: _direction,
-          dropdownColor: context.xaneoSurfaceElevated,
-          decoration: InputDecoration(
-            filled: true,
-            fillColor: context.xaneoOverlay(0.06),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
+    return MobileModalFormLayout(
+      header: MobileModalHeader(
+        title: Text(l10n.customGradient),
+        trailing: const MobileModalCloseButton(),
+      ),
+      controller: scrollController,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            height: 72,
+            decoration: BoxDecoration(
+              gradient: GradientSpec(
+                color1: _first,
+                color2: _second,
+                direction: _direction,
+              ).toLinearGradient(),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: context.xaneoDivider),
             ),
           ),
-          items: [
-            DropdownMenuItem(
-              value: GradientDirection.diagonal,
-              child: Text(l10n.diagonal),
-            ),
-            DropdownMenuItem(
-              value: GradientDirection.vertical,
-              child: Text(l10n.vertical),
-            ),
-            DropdownMenuItem(
-              value: GradientDirection.horizontal,
-              child: Text(l10n.horizontal),
-            ),
-          ],
-          onChanged: (value) {
-            if (value != null) setState(() => _direction = value);
-          },
-        ),
-        const SizedBox(height: 20),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: Text(l10n.cancel),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _colorButton(l10n.colorOne, _first, () => _pickColor(true)),
               ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _colorButton(l10n.colorTwo, _second, () => _pickColor(false)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          InlineDropdown<GradientDirection>(
+            value: _direction,
+            options: [
+              InlineDropdownOption(GradientDirection.diagonal, l10n.diagonal),
+              InlineDropdownOption(GradientDirection.vertical, l10n.vertical),
+              InlineDropdownOption(GradientDirection.horizontal, l10n.horizontal),
+            ],
+            onChanged: (value) => setState(() => _direction = value),
+          ),
+        ],
+      ),
+      action: Row(
+        children: [
+          Expanded(
+            child: TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(l10n.cancel),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: FilledButton(
-                onPressed: () => Navigator.of(context).pop(
-                  GradientSpec(
-                    color1: _first,
-                    color2: _second,
-                    direction: _direction,
-                  ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: FilledButton(
+              onPressed: () => Navigator.of(context).pop(
+                GradientSpec(
+                  color1: _first,
+                  color2: _second,
+                  direction: _direction,
                 ),
-                child: Text(l10n.save),
               ),
+              child: Text(l10n.save),
             ),
-          ],
-        ),
-      ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -541,30 +518,4 @@ class _MobileGradientPickerModalState
       label: Text(label),
     );
   }
-}
-
-Widget _header(BuildContext context, String title) {
-  return Row(
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    children: [
-      Text(
-        title.toUpperCase(),
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 1.2,
-          color: context.xaneoTextSecondary,
-          fontFamily: null,
-        ),
-      ),
-      IconButton(
-        icon: Icon(
-          Icons.close_rounded,
-          color: context.xaneoTextSecondary,
-          size: 20,
-        ),
-        onPressed: () => Navigator.of(context).pop(),
-      ),
-    ],
-  );
 }

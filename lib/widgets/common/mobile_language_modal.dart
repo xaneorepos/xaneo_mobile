@@ -4,6 +4,7 @@ import '../../providers/locale_provider.dart';
 import '../../services/runtime_translations.dart';
 import '../../styles/app_styles.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 import 'custom_language_pack_dialogs.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
@@ -43,58 +44,20 @@ class _MobileLanguageModalState
       controller: scrollController,
       padding: const EdgeInsets.only(bottom: 24),
       children: [
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF6366F1).withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.language_rounded,
-                color: Color(0xFF6366F1),
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                (AppLocalizations.of(context)?.yazykInterfeysa_b78b ??
-                    'Язык интерфейса'),
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: context.xaneoTextPrimary,
-                ),
-              ),
-            ),
-            IconButton(
-              icon: Icon(
-                Icons.close_rounded,
-                color: context.xaneoTextMuted,
-              ),
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-          ],
+        MobileModalHeader(
+          title: Text(AppLocalizations.of(context)?.yazykInterfeysa_b78b ??
+              'Язык интерфейса'),
+          leading: const Icon(Icons.language_rounded, size: 21),
+          trailing: const MobileModalCloseButton(),
         ),
         const SizedBox(height: 12),
-        const Divider(color: Color(0x1AFFFFFF), height: 1),
+        const Divider(height: 1),
         const SizedBox(height: 12),
 
         // ─── Кнопка импорта JSON ──────────────────────────────────────────
         Container(
           margin: const EdgeInsets.only(bottom: 16),
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: context.xaneoTextPrimary,
-              foregroundColor: Theme.of(context).scaffoldBackgroundColor,
-              padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              elevation: 0,
-            ),
+          child: FilledButton.icon(
             icon: const Icon(Icons.file_upload_outlined, size: 20),
             label: Text(
               (AppLocalizations.of(context)?.importLanguageFromJson ??
@@ -126,12 +89,12 @@ class _MobileLanguageModalState
               margin: const EdgeInsets.only(bottom: 8),
               decoration: BoxDecoration(
                 color: isSelected
-                    ? const Color(0xFF6366F1).withValues(alpha: 0.15)
+                    ? context.xaneoAccent.withValues(alpha: 0.15)
                     : context.xaneoOverlay(0.03),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: isSelected
-                      ? const Color(0xFF6366F1).withValues(alpha: 0.4)
+                      ? context.xaneoAccent.withValues(alpha: 0.4)
                       : Colors.transparent,
                 ),
               ),
@@ -141,7 +104,7 @@ class _MobileLanguageModalState
                   pack.name,
                   style: TextStyle(
                     color: isSelected
-                        ? const Color(0xFF6366F1)
+                        ? context.xaneoAccent
                         : context.xaneoTextPrimary,
                     fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                     fontSize: 15,
@@ -151,7 +114,7 @@ class _MobileLanguageModalState
                   '${pack.nativeName} (${pack.locale}) • ${pack.stringCount} ${rt.resolveByText("строк")}',
                   style: TextStyle(
                     color: isSelected
-                        ? const Color(0xFF6366F1).withValues(alpha: 0.7)
+                        ? context.xaneoAccent.withValues(alpha: 0.7)
                         : context.xaneoTextMuted,
                     fontSize: 12,
                   ),
@@ -207,12 +170,12 @@ class _MobileLanguageModalState
             margin: const EdgeInsets.only(bottom: 8),
             decoration: BoxDecoration(
               color: isSelected
-                  ? const Color(0xFF6366F1).withValues(alpha: 0.15)
+                  ? context.xaneoAccent.withValues(alpha: 0.15)
                   : context.xaneoOverlay(0.03),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
                 color: isSelected
-                    ? const Color(0xFF6366F1).withValues(alpha: 0.4)
+                    ? context.xaneoAccent.withValues(alpha: 0.4)
                     : Colors.transparent,
               ),
             ),
@@ -222,7 +185,7 @@ class _MobileLanguageModalState
                 name,
                 style: TextStyle(
                   color: isSelected
-                      ? const Color(0xFF6366F1)
+                      ? context.xaneoAccent
                       : context.xaneoTextPrimary,
                   fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                   fontSize: 15,

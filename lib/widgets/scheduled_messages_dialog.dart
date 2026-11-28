@@ -13,10 +13,6 @@ import 'scheduled_modal_style.dart';
 String scheduleText(BuildContext context, String key) =>
     CommunitySettingsLocalizations.of(context).text('messenger.scheduled.$key');
 
-ThemeData _scheduleTheme(
-        BuildContext context, Color foreground, Color background) =>
-    ScheduledModalStyle.of(context).theme(Theme.of(context));
-
 Future<bool> showScheduleCreate(
   BuildContext context, {
   required ScheduledSubmission submission,
@@ -27,15 +23,12 @@ Future<bool> showScheduleCreate(
   final result = await ScheduledModalShell.show<DateTime>(
     context: context,
     barrierDismissible: false,
-    builder: (context) => Theme(
-      data: _scheduleTheme(context, foreground, background),
-      child: _ScheduleTimeDialog(
-        preview: preview,
-        locked: () => submission.timeLocked,
-        onSave: (date) async {
-          await submission.send(date);
-        },
-      ),
+    builder: (_) => _ScheduleTimeDialog(
+      preview: preview,
+      locked: () => submission.timeLocked,
+      onSave: (date) async {
+        await submission.send(date);
+      },
     ),
   );
   return result != null;
@@ -215,14 +208,11 @@ Future<void> showScheduledMessages(
 }) =>
     ScheduledModalShell.show<void>(
       context: context,
-      builder: (context) => Theme(
-        data: _scheduleTheme(context, foreground, background),
-        child: _ScheduledListDialog(
-          api: api,
-          chatId: chatId,
-          seal: seal,
-          decrypt: decrypt,
-        ),
+      builder: (_) => _ScheduledListDialog(
+        api: api,
+        chatId: chatId,
+        seal: seal,
+        decrypt: decrypt,
       ),
     );
 
@@ -569,7 +559,7 @@ class _ScheduledEditDialogState extends State<_ScheduledEditDialog> {
           );
         }
       }
-      final encrypted = await widget.seal(_text.text);
+      final encrypted = await widget.seal(_text.text, _sendAt ?? widget.job.sendAt);
       await widget.api.edit(widget.job, encrypted, _files, sendAt: _sendAt);
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
@@ -611,7 +601,8 @@ class _ScheduledEditDialogState extends State<_ScheduledEditDialog> {
                           minLines: 2,
                           maxLength: 4096,
                           decoration: const InputDecoration(),
-                          style: ScheduledModalStyle.of(context).fieldTextStyle,
+                          style: Theme.of(context).textTheme.bodyLarge
+                              ?.copyWith(fontSize: 15),
                         )),
                     for (var i = 0; i < _files.length; i++)
                       Column(

@@ -21,8 +21,8 @@ class AppearanceStrings {
     final template = _language == 'ru'
         ? _ru[key]
         : index >= 0 && other != null
-        ? other[index]
-        : null;
+            ? other[index]
+            : null;
     final translated = template ?? _en[key] ?? key;
     return value == null
         ? translated
@@ -31,6 +31,94 @@ class AppearanceStrings {
 
   // Values are ordered: French, Spanish, Chinese, Japanese, Korean, Arabic.
   static const _otherLanguages = <String, List<String>>{
+    'toastColors': [
+      "Notifications toast",
+      "Notificaciones emergentes",
+      "轻提示通知",
+      "トースト通知",
+      "토스트 알림",
+      "الإشعارات المنبثقة",
+    ],
+    'toast-success': [
+      "Succès",
+      "Éxito",
+      "成功",
+      "成功",
+      "성공",
+      "نجاح",
+    ],
+    'toast-warning': [
+      "Avertissement",
+      "Advertencia",
+      "警告",
+      "警告",
+      "경고",
+      "تحذير",
+    ],
+    'toast-error': [
+      "Erreur",
+      "Error",
+      "错误",
+      "エラー",
+      "오류",
+      "خطأ",
+    ],
+    'toast-info': [
+      "Information",
+      "Información",
+      "信息",
+      "情報",
+      "정보",
+      "معلومات",
+    ],
+    'toast-bg': [
+      "Fond du toast",
+      "Fondo de la notificación",
+      "提示背景",
+      "通知の背景",
+      "알림 배경",
+      "خلفية الإشعار",
+    ],
+    'toast-text': [
+      "Texte du toast",
+      "Texto de la notificación",
+      "提示文字",
+      "通知テキスト",
+      "알림 텍스트",
+      "نص الإشعار",
+    ],
+    'toast-border': [
+      "Bordure du toast",
+      "Borde de la notificación",
+      "提示边框",
+      "通知の枠線",
+      "알림 테두리",
+      "إطار الإشعار",
+    ],
+    'toast-icon': [
+      "Icône du toast",
+      "Icono de la notificación",
+      "提示图标",
+      "通知アイコン",
+      "알림 아이콘",
+      "أيقونة الإشعار",
+    ],
+    'toastPreview': [
+      "Exemple de notification",
+      "Ejemplo de notificación",
+      "通知示例",
+      "通知のプレビュー",
+      "알림 미리보기",
+      "معاينة الإشعار",
+    ],
+    'invalidToastHex': [
+      "Saisissez une couleur au format #RRGGBB ou #RRGGBBAA",
+      "Introduce un color en formato #RRGGBB o #RRGGBBAA",
+      "请输入 #RRGGBB 或 #RRGGBBAA 格式的颜色",
+      "色を #RRGGBB または #RRGGBBAA 形式で入力してください",
+      "#RRGGBB 또는 #RRGGBBAA 형식으로 색상을 입력하세요",
+      "أدخل لونًا بتنسيق #RRGGBB أو #RRGGBBAA",
+    ],
     'themeSection': ['Apparence', 'Apariencia', '外观', '外観', '꾸미기', 'المظهر'],
     'themeSectionDesc': [
       'Palettes, couleurs et export XNX',
@@ -411,6 +499,17 @@ class AppearanceStrings {
   };
 
   static const _en = <String, String>{
+    'toastColors': "Toast notifications",
+    'toast-success': "Success",
+    'toast-warning': "Warning",
+    'toast-error': "Error",
+    'toast-info': "Information",
+    'toast-bg': "Toast background",
+    'toast-text': "Toast text",
+    'toast-border': "Toast border",
+    'toast-icon': "Toast icon",
+    'toastPreview': "Sample notification",
+    'invalidToastHex': "Enter a color in #RRGGBB or #RRGGBBAA format",
     'themeSection': 'Appearance',
     'themeSectionDesc': 'Palettes, colors and XNX export',
     'chatSection': 'Chat appearance',
@@ -469,6 +568,17 @@ class AppearanceStrings {
   };
 
   static const _ru = <String, String>{
+    'toastColors': "Тост-уведомления",
+    'toast-success': "Успех",
+    'toast-warning': "Предупреждение",
+    'toast-error': "Ошибка",
+    'toast-info': "Информация",
+    'toast-bg': "Фон тоста",
+    'toast-text': "Текст тоста",
+    'toast-border': "Рамка тоста",
+    'toast-icon': "Иконка тоста",
+    'toastPreview': "Пример уведомления",
+    'invalidToastHex': "Введите цвет в формате #RRGGBB или #RRGGBBAA",
     'themeSection': 'Оформление',
     'themeSectionDesc': 'Палитры, цвета и экспорт XNX',
     'chatSection': 'Оформление чата',

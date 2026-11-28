@@ -1,454 +1,272 @@
 import 'package:flutter/material.dart';
-import '../../styles/app_styles.dart';
-import '../../services/runtime_translations.dart';
-import 'base_custom_modal.dart';
-import 'package:xaneo/l10n/app_localizations.dart';
 
-class CreatePollModal extends BaseCustomModal {
-  final Function(String question, List<String> options, bool isMultipleChoice)
-      onCreate;
+import '../../l10n/structured_message_strings.dart';
+import '../../models/chat/poll_draft.dart';
+import '../xb_feature_modal.dart';
+import 'custom_toast.dart';
+import 'inline_dropdown.dart';
 
+class CreatePollModal extends StatefulWidget {
   const CreatePollModal({
     super.key,
-    required this.onCreate,
+    this.initial,
+    this.hasVotes = false,
+    this.onSave,
   });
 
-  static void show(
-      BuildContext context,
-      Function(String question, List<String> options, bool isMultipleChoice)
-          onCreate) {
-    BaseCustomModal.show<void>(
-      context: context,
-      child: CreatePollModal(onCreate: onCreate),
-    );
-  }
+  final PollDraft? initial;
+  final bool hasVotes;
+  final Future<String?> Function(PollDraft)? onSave;
+
+  static Future<PollDraft?> show(
+    BuildContext context, {
+    PollDraft? initial,
+    bool hasVotes = false,
+    Future<String?> Function(PollDraft)? onSave,
+  }) =>
+      showXbFeatureModal<PollDraft>(
+        context,
+        builder: (_) => CreatePollModal(
+          initial: initial,
+          hasVotes: hasVotes,
+          onSave: onSave,
+        ),
+      );
 
   @override
   State<CreatePollModal> createState() => _CreatePollModalState();
 }
 
-class _CreatePollModalState extends BaseCustomModalState<CreatePollModal> {
-  @override
-  bool get fitContent => true;
-
-  @override
-  double get initialExtent => 0.85;
-  @override
-  double get maxExtent => 0.95;
-
-  final _questionController = TextEditingController();
-  final List<TextEditingController> _optionsControllers = [
-    TextEditingController(),
-    TextEditingController(),
+class _CreatePollModalState extends State<CreatePollModal> {
+  final _formKey = GlobalKey<FormState>();
+  late final _options = <PollOption>[
+    ...?widget.initial?.options,
+    if (widget.initial == null) ...[
+      (id: '0', text: ''),
+      (id: '1', text: ''),
+    ],
   ];
-  bool _isMultipleChoice = false;
+  late String _question = widget.initial?.question ?? '';
+  late String _explanation = widget.initial?.explanation ?? '';
+  late PollMode _mode = widget.initial?.mode ?? PollMode.single;
+  late bool _anonymous = widget.initial?.isAnonymous ?? false;
+  late bool _confirmation = widget.initial?.requiresConfirmation ?? false;
+  late String? _correct = widget.initial?.correctOptionId;
+  int _nextOptionId = 0;
+  bool _saving = false;
 
-  @override
-  void dispose() {
-    _questionController.dispose();
-    for (var c in _optionsControllers) {
-      c.dispose();
+  String _text(String key) => structuredMessageText(context, 'pollModal.$key');
+
+  String _modeLabel(PollMode mode) => _text(mode.name);
+
+  void _addOption() {
+    String id;
+    do {
+      id = (_nextOptionId++).toString();
+    } while (_options.any((option) => option.id == id));
+    setState(() => _options.add((id: id, text: '')));
+  }
+
+  Future<void> _submit() async {
+    if (_formKey.currentState?.validate() != true) return;
+    final options = _options.where((option) => option.text.isNotEmpty).toList();
+    final String? error;
+    if (options.length < 2) {
+      error = _text('minOptionsAlert');
+    } else if (_mode == PollMode.quiz &&
+        !options.any((option) => option.id == _correct)) {
+      error = _text('correctRequired');
+    } else {
+      error = null;
     }
-    super.dispose();
+    if (error != null) {
+      CustomToast.show(context, error, type: ToastType.warning);
+      return;
+    }
+
+    final draft = PollDraft(
+      question: _question,
+      options: options,
+      mode: _mode,
+      isAnonymous: _anonymous,
+      requiresConfirmation: _confirmation,
+      correctOptionId: _correct,
+      explanation: _explanation,
+    );
+    final save = widget.onSave;
+    if (save == null) {
+      Navigator.pop(context, draft);
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final error = await save(draft);
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (error == null) {
+        Navigator.pop(context, draft);
+      } else {
+        CustomToast.show(context, error, type: ToastType.error);
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
-  Widget buildContent(BuildContext context, ScrollController scrollController) {
-    return ListView(
-      controller: scrollController,
-      shrinkWrap: true,
-      physics: const BouncingScrollPhysics(),
-      children: [
-        const SizedBox(height: 10),
-        Text(
-          (AppLocalizations.of(context)?.sozdatOpros_4b9e ?? 'Fallback'),
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: context.xaneoTextSecondary,
-            letterSpacing: 1.5,
-            fontFamily: null,
-          ),
-        ),
-        const SizedBox(height: 24),
-
-        // Question Input
-        TextField(
-          controller: _questionController,
-          style: TextStyle(color: context.xaneoTextPrimary, fontSize: 15),
-          decoration: InputDecoration(
-            labelText:
-                (AppLocalizations.of(context)?.vopros_0911 ?? 'Fallback'),
-            labelStyle: TextStyle(color: context.xaneoTextMuted, fontSize: 13),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(context.xaneoRadius(12)),
-              borderSide: BorderSide(color: context.xaneoDivider),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(context.xaneoRadius(12)),
-              borderSide: BorderSide(color: context.xaneoAccent),
-            ),
-            filled: true,
-            fillColor: context.xaneoOverlay(0.02),
-          ),
-        ),
-        const SizedBox(height: 20),
-
-        // Options Header
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              (AppLocalizations.of(context)?.variantyOtveta_ef4e ?? 'Fallback'),
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: context.xaneoTextSecondary,
-                fontFamily: null,
-              ),
-            ),
-            if (_optionsControllers.length < 10)
-              TextButton.icon(
-                onPressed: () {
-                  setState(() {
-                    _optionsControllers.add(TextEditingController());
-                  });
-                },
-                icon:
-                    Icon(Icons.add, size: 16, color: context.xaneoTextPrimary),
-                label: Text(
-                  RuntimeTranslations.instance.resolve(
-                    'messenger.pollModal.addOption',
-                    AppLocalizations.of(context)?.dobavit_5eba ?? 'Fallback',
-                  ),
-                  style:
-                      TextStyle(color: context.xaneoTextPrimary, fontSize: 12),
-                ),
-                style: TextButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 10),
-
-        // Options List
-        ...List.generate(_optionsControllers.length, (index) {
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Row(
+  Widget build(BuildContext context) {
+    final locked = widget.hasVotes;
+    return XbFeatureContent(
+      title: Text(widget.initial == null
+          ? _text('title')
+          : structuredMessageText(context, 'edit.title')),
+      icon: Icons.poll_outlined,
+      content: SizedBox(
+        width: 470,
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  child: TextField(
-                    controller: _optionsControllers[index],
-                    style: TextStyle(
-                        color: context.xaneoTextPrimary, fontSize: 14),
-                    decoration: InputDecoration(
-                      hintText: RuntimeTranslations.instance.resolve(
-                        'messenger.pollModal.optionPlaceholder',
-                        '${AppLocalizations.of(context)?.optionHintPrefix ?? 'Option'} ${index + 1}',
-                      ),
-                      hintStyle: TextStyle(
-                          color: context.xaneoTextMuted, fontSize: 13),
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 12),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius:
-                            BorderRadius.circular(context.xaneoRadius(12)),
-                        borderSide: BorderSide(color: context.xaneoDivider),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius:
-                            BorderRadius.circular(context.xaneoRadius(12)),
-                        borderSide: BorderSide(color: context.xaneoAccent),
-                      ),
-                      filled: true,
-                      fillColor: context.xaneoOverlay(0.02),
-                    ),
-                  ),
+                if (locked) ...[
+                  Text(structuredMessageText(context, 'structuredEdit.voted')),
+                  const SizedBox(height: 14),
+                ],
+                TextFormField(
+                  initialValue: _question,
+                  enabled: !_saving,
+                  decoration:
+                      InputDecoration(labelText: _text('questionLabel')),
+                  validator: (value) => value?.trim().isNotEmpty == true
+                      ? null
+                      : _text('questionLabel'),
+                  onChanged: (value) => _question = value.trim(),
                 ),
-                if (_optionsControllers.length > 2) ...[
-                  const SizedBox(width: 8),
-                  IconButton(
-                    icon: Icon(Icons.close,
-                        color: context.xaneoTextMuted, size: 20),
-                    onPressed: () {
-                      setState(() {
-                        final controller = _optionsControllers.removeAt(index);
-                        controller.dispose();
-                      });
-                    },
+                const SizedBox(height: 14),
+                InlineDropdown<PollMode>(
+                  label: _text('mode'),
+                  value: _mode,
+                  options: [
+                    for (final mode in PollMode.values)
+                      InlineDropdownOption(mode, _modeLabel(mode)),
+                  ],
+                  onChanged: locked || _saving
+                      ? null
+                      : (mode) => setState(() => _mode = mode),
+                ),
+                const SizedBox(height: 14),
+                Text(_mode == PollMode.quiz
+                    ? _text('quizHint')
+                    : _text('optionsLabel')),
+                const SizedBox(height: 8),
+                for (var index = 0; index < _options.length; index++)
+                  _buildOption(index),
+                if (!locked && _options.length < 10)
+                  TextButton.icon(
+                    onPressed: _saving ? null : _addOption,
+                    icon: const Icon(Icons.add),
+                    label: Text(
+                        _text('addOption').replaceFirst(RegExp(r'^\+\s*'), '')),
+                  ),
+                if (_mode == PollMode.quiz) ...[
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    initialValue: _explanation,
+                    enabled: !_saving,
+                    maxLength: 500,
+                    maxLines: 3,
+                    decoration:
+                        InputDecoration(labelText: _text('explanation')),
+                    onChanged: (value) => _explanation = value.trim(),
                   ),
                 ],
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_text('confirmSelection')),
+                  value: _confirmation,
+                  onChanged: locked || _saving
+                      ? null
+                      : (value) => setState(() => _confirmation = value),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_text('anonymous')),
+                  value: _anonymous,
+                  onChanged: locked || _saving
+                      ? null
+                      : (value) => setState(() => _anonymous = value),
+                ),
               ],
             ),
-          );
-        }),
-        const SizedBox(height: 10),
-
-        // Multiple Choice Setting
-        Theme(
-          data: Theme.of(context).copyWith(
-            unselectedWidgetColor: context.xaneoTextMuted,
-          ),
-          child: CheckboxListTile(
-            title: Text(
-              (AppLocalizations.of(context)?.mnozhestvennyyVybor_9b60 ??
-                  'Fallback'),
-              style: TextStyle(
-                  color: context.xaneoTextPrimary,
-                  fontSize: 14,
-                  fontFamily: null),
-            ),
-            value: _isMultipleChoice,
-            activeColor: context.xaneoButtonBackground,
-            checkColor: context.xaneoButtonForeground,
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            onChanged: (val) {
-              setState(() {
-                _isMultipleChoice = val ?? false;
-              });
-            },
           ),
         ),
-        const SizedBox(height: 24),
-
-        // Submit Button
-        ElevatedButton(
-          onPressed: () {
-            final question = _questionController.text.trim();
-            final options = _optionsControllers
-                .map((c) => c.text.trim())
-                .where((t) => t.isNotEmpty)
-                .toList();
-            if (question.isEmpty || options.length < 2) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                    content: Text((AppLocalizations.of(context)
-                            ?.pozhaluystaZapolniteVoprosIKak_7ad5 ??
-                        'Fallback'))),
-              );
-              return;
-            }
-            Navigator.pop(context);
-            widget.onCreate(question, options, _isMultipleChoice);
-          },
-          style: Theme.of(context).elevatedButtonTheme.style,
-          child: Text(
-              (AppLocalizations.of(context)?.sozdatOpros_8401 ?? 'Fallback')),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _submit,
+          child: Text(widget.initial == null
+              ? _text('title')
+              : structuredMessageText(context, 'structuredEdit.save')),
         ),
       ],
     );
   }
-}
 
-class CreateTodoModal extends BaseCustomModal {
-  final Function(String title, List<String> items) onCreate;
-
-  const CreateTodoModal({
-    super.key,
-    required this.onCreate,
-  });
-
-  static void show(BuildContext context,
-      Function(String title, List<String> items) onCreate) {
-    BaseCustomModal.show<void>(
-      context: context,
-      child: CreateTodoModal(onCreate: onCreate),
-    );
-  }
-
-  @override
-  State<CreateTodoModal> createState() => _CreateTodoModalState();
-}
-
-class _CreateTodoModalState extends BaseCustomModalState<CreateTodoModal> {
-  @override
-  bool get fitContent => true;
-
-  @override
-  double get initialExtent => 0.85;
-  @override
-  double get maxExtent => 0.95;
-
-  final _titleController = TextEditingController();
-  final List<TextEditingController> _itemsControllers = [
-    TextEditingController(),
-  ];
-
-  @override
-  void dispose() {
-    _titleController.dispose();
-    for (var c in _itemsControllers) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget buildContent(BuildContext context, ScrollController scrollController) {
-    return ListView(
-      controller: scrollController,
-      shrinkWrap: true,
-      physics: const BouncingScrollPhysics(),
-      children: [
-        const SizedBox(height: 10),
-        Text(
-          (AppLocalizations.of(context)?.sozdatSpisokZadach_4018 ?? 'Fallback'),
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: context.xaneoTextSecondary,
-            letterSpacing: 1.5,
-            fontFamily: null,
-          ),
-        ),
-        const SizedBox(height: 24),
-
-        // Title Input
-        TextField(
-          controller: _titleController,
-          style: TextStyle(color: context.xaneoTextPrimary, fontSize: 15),
-          decoration: InputDecoration(
-            labelText: (AppLocalizations.of(context)?.nazvanieSpiska_c3cc ??
-                'Fallback'),
-            labelStyle: TextStyle(color: context.xaneoTextMuted, fontSize: 13),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(context.xaneoRadius(12)),
-              borderSide: BorderSide(color: context.xaneoDivider),
+  Widget _buildOption(int index) {
+    final option = _options[index];
+    return Padding(
+      key: ValueKey(option.id),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        children: [
+          if (_mode == PollMode.quiz)
+            IconButton(
+              tooltip: _text('quizHint'),
+              onPressed: widget.hasVotes || _saving
+                  ? null
+                  : () => setState(() => _correct = option.id),
+              isSelected: _correct == option.id,
+              icon: const Icon(Icons.radio_button_unchecked),
+              selectedIcon: const Icon(Icons.radio_button_checked),
             ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(context.xaneoRadius(12)),
-              borderSide: BorderSide(color: context.xaneoAccent),
-            ),
-            filled: true,
-            fillColor: context.xaneoOverlay(0.02),
-          ),
-        ),
-        const SizedBox(height: 20),
-
-        // Items Header
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              (AppLocalizations.of(context)?.punkty_0481 ?? 'Fallback'),
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: context.xaneoTextSecondary,
-                fontFamily: null,
+          Expanded(
+            child: TextFormField(
+              initialValue: option.text,
+              enabled: !_saving,
+              maxLength: 120,
+              decoration: InputDecoration(
+                labelText: '${_text('optionPlaceholder')} ${index + 1}',
+                counterText: '',
+                suffixIcon: widget.hasVotes || _options.length <= 2
+                    ? null
+                    : IconButton(
+                        tooltip: MaterialLocalizations.of(context)
+                            .deleteButtonTooltip,
+                        onPressed: _saving
+                            ? null
+                            : () => setState(() {
+                                  _options.removeAt(index);
+                                  if (_correct == option.id) _correct = null;
+                                }),
+                        icon: const Icon(Icons.close),
+                      ),
               ),
+              validator: widget.hasVotes
+                  ? (value) => value?.trim().isNotEmpty == true
+                      ? null
+                      : _text('optionPlaceholder')
+                  : null,
+              onChanged: (value) =>
+                  _options[index] = (id: option.id, text: value.trim()),
             ),
-            if (_itemsControllers.length < 20)
-              TextButton.icon(
-                onPressed: () {
-                  setState(() {
-                    _itemsControllers.add(TextEditingController());
-                  });
-                },
-                icon:
-                    Icon(Icons.add, size: 16, color: context.xaneoTextPrimary),
-                label: Text(
-                  RuntimeTranslations.instance.resolve(
-                    'messenger.todoModal.addItem',
-                    AppLocalizations.of(context)?.dobavit_5eba ?? 'Fallback',
-                  ),
-                  style:
-                      TextStyle(color: context.xaneoTextPrimary, fontSize: 12),
-                ),
-                style: TextButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 10),
-
-        // Items List
-        ...List.generate(_itemsControllers.length, (index) {
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _itemsControllers[index],
-                    style: TextStyle(
-                        color: context.xaneoTextPrimary, fontSize: 14),
-                    decoration: InputDecoration(
-                      hintText: RuntimeTranslations.instance.resolve(
-                        'messenger.todoModal.itemPlaceholder',
-                        '${AppLocalizations.of(context)?.itemHintPrefix ?? 'Item'} ${index + 1}',
-                      ),
-                      hintStyle: TextStyle(
-                          color: context.xaneoTextMuted, fontSize: 13),
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 12),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius:
-                            BorderRadius.circular(context.xaneoRadius(12)),
-                        borderSide: BorderSide(color: context.xaneoDivider),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius:
-                            BorderRadius.circular(context.xaneoRadius(12)),
-                        borderSide: BorderSide(color: context.xaneoAccent),
-                      ),
-                      filled: true,
-                      fillColor: context.xaneoOverlay(0.02),
-                    ),
-                  ),
-                ),
-                if (_itemsControllers.length > 1) ...[
-                  const SizedBox(width: 8),
-                  IconButton(
-                    icon: Icon(Icons.close,
-                        color: context.xaneoTextMuted, size: 20),
-                    onPressed: () {
-                      setState(() {
-                        final controller = _itemsControllers.removeAt(index);
-                        controller.dispose();
-                      });
-                    },
-                  ),
-                ],
-              ],
-            ),
-          );
-        }),
-        const SizedBox(height: 24),
-
-        // Submit Button
-        ElevatedButton(
-          onPressed: () {
-            final title = _titleController.text.trim();
-            final items = _itemsControllers
-                .map((c) => c.text.trim())
-                .where((t) => t.isNotEmpty)
-                .toList();
-            if (title.isEmpty || items.isEmpty) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                    content: Text((AppLocalizations.of(context)
-                            ?.pozhaluystaZapolniteNazvanieIKak_3783 ??
-                        'Fallback'))),
-              );
-              return;
-            }
-            Navigator.pop(context);
-            widget.onCreate(title, items);
-          },
-          style: Theme.of(context).elevatedButtonTheme.style,
-          child: Text((AppLocalizations.of(context)?.sozdatSpisokZadach_0416 ??
-              'Fallback')),
-        ),
-      ],
+          ),
+        ],
+      ),
     );
   }
 }

@@ -114,9 +114,7 @@ int audioTrackDuration(Map<String, dynamic> payload) {
       metadata['track_duration'] ??
       payload['duration'] ??
       payload['audio_duration'] ??
-      payload['length'] ??
-      payload['audio_metadata']?['duration'] ??
-      payload['metadata']?['duration'];
+      payload['length'];
   if (raw is num) {
     if (raw > 10000) {
       return (raw / 1000).round();

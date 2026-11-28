@@ -8,6 +8,7 @@ import '../l10n/app_localizations.dart';
 import '../services/crypto/crypto_service.dart';
 import '../providers/auth_provider.dart';
 import '../widgets/common/qr_authorization_modal.dart';
+import '../widgets/common/custom_toast.dart';
 
 /// Экран сканирования и авторизации устройств по QR-коду
 class QrScanScreen extends StatefulWidget {
@@ -215,17 +216,10 @@ class _QrScanScreenState extends State<QrScanScreen>
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Ошибка: ${e.toString().replaceAll('Exception: ', '')}',
-            style: const TextStyle(color: Colors.white, fontFamily: null),
-          ),
-          backgroundColor: const Color(0xFF27272A),
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
+      CustomToast.show(
+        context,
+        'Ошибка: ${e.toString().replaceAll('Exception: ', '')}',
+        type: ToastType.error,
       );
     } finally {
       if (mounted) setState(() => _isProcessing = false);

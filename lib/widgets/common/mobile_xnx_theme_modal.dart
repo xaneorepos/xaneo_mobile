@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/appearance_provider.dart';
-import '../../l10n/app_localizations.dart';
 import '../../l10n/appearance_strings.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 import 'color_picker_modal.dart';
 import 'xnx_theme_editor.dart';
 
@@ -36,23 +36,17 @@ class _MobileXnxThemeModalState
       controller: scrollController,
       padding: const EdgeInsets.only(bottom: 24),
       children: [
-        Row(
-          children: [
-            Expanded(
-                child: Text(strings.get('themeSection'),
-                    style: Theme.of(context).textTheme.titleLarge)),
-            IconButton(
-              tooltip: AppLocalizations.of(context)?.close ?? 'Close',
-              icon: const Icon(Icons.close_rounded),
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-          ],
+        MobileModalHeader(
+          title: Text(strings.get('themeSection')),
+          trailing: const MobileModalCloseButton(),
         ),
         const SizedBox(height: 12),
         XnxThemeEditor(
           theme: appearance.xnxTheme,
           isDark: appearance.isDarkMode,
           onApply: appearance.importXnx,
+          onApplyToastColors: (source) =>
+              appearance.importXnx(source, applyDefaultMode: false),
           onModeChanged: appearance.setDarkMode,
           onClear: appearance.clearXnx,
           pickColor: (context, initial, title) => MobileColorPickerModal.pick(

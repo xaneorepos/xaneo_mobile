@@ -13,6 +13,7 @@ import '../../services/api/api_client.dart';
 import '../../services/crypto/crypto_service.dart';
 import '../../styles/app_styles.dart';
 import 'auth_rejected_modal.dart';
+import 'custom_toast.dart';
 import 'six_digit_code_input.dart';
 
 class NotificationLoginPanel extends StatefulWidget {
@@ -35,10 +36,12 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
   late final TextEditingController _identifier;
   final TextEditingController _code = TextEditingController();
   final TextEditingController _password = TextEditingController();
+  final TextEditingController _tfaCode = TextEditingController();
   crypto.SimpleKeyPair? _keyPair;
   String? _publicKey;
   String? _challenge;
   String? _pollSecret;
+  String? _tfaChallengeId;
   Timer? _timer;
   int _step = 0; // request, bot code, approval, password
   bool _busy = false;
@@ -137,23 +140,11 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
         _step = 2;
       });
       final l10n = AppLocalizations.of(context);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              const Icon(Icons.check_circle_outline, color: Colors.white),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  l10n?.authNotificationConfirmSubtitle ??
-                      'Continue on an authorized device.',
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: const Color(0xFF16A34A),
-          behavior: SnackBarBehavior.floating,
-        ),
+      CustomToast.show(
+        context,
+        l10n?.authNotificationConfirmSubtitle ??
+            'Continue on an authorized device.',
+        type: ToastType.success,
       );
       _timer ??=
           Timer.periodic(const Duration(milliseconds: 1500), (_) => _poll());
@@ -171,14 +162,17 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
   }
 
   Future<void> _poll() async {
-    if (_challenge == null || _pollSecret == null || _step == 0 || _step == 3) {
+    final challenge = _challenge;
+    if (challenge == null || _pollSecret == null || _step == 0 || _step == 3) {
       return;
     }
+    bool isCurrent() => mounted && _challenge == challenge && _step != 3;
     try {
       final response = await _api.post('/auth/device-login/status/', data: {
-        'challenge_id': _challenge,
+        'challenge_id': challenge,
         'poll_secret': _pollSecret,
       });
+      if (!isCurrent()) return;
       final data = Map<String, dynamic>.from(response.data as Map);
       final status = data['status']?.toString();
       if (status == 'rejected' || status == 'declined' || status == 'denied') {
@@ -212,7 +206,7 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
       setState(() => _busy = true);
       await _completeLogin(data);
     } on DioException catch (e) {
-      if (!mounted) return;
+      if (!isCurrent()) return;
       final respData = e.response?.data;
       final status = respData is Map ? respData['status']?.toString() : null;
       final isRejected =
@@ -240,7 +234,7 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
         });
       }
     } catch (_) {
-      if (mounted && _step == 2) {
+      if (isCurrent() && _step == 2) {
         final l10n = AppLocalizations.of(context);
         setState(() {
           _busy = false;
@@ -259,6 +253,8 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
       _passwordHint = null;
       _passwordHintLoading = false;
       _password.clear();
+      _tfaChallengeId = null;
+      _tfaCode.clear();
     });
   }
 
@@ -266,30 +262,47 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
     final challenge = _challenge;
     final secret = _pollSecret;
     if (challenge == null || secret == null || _passwordHintLoading) return;
+    bool isCurrent() =>
+        mounted &&
+        _challenge == challenge &&
+        _step == 3 &&
+        _tfaChallengeId == null;
     setState(() => _passwordHintLoading = true);
     try {
       final response = await _api.post(
         '/auth/notification-login/password-hint/',
         data: {'challenge_id': challenge, 'poll_secret': secret},
       );
-      if (!mounted || challenge != _challenge) return;
+      if (!isCurrent()) return;
       final data = Map<String, dynamic>.from(response.data as Map);
       setState(() {
         _passwordHintLoading = false;
         _passwordHint = data['hint']?.toString() ?? '';
       });
     } catch (_) {
-      if (mounted) {
+      if (isCurrent()) {
         setState(() {
           _passwordHintLoading = false;
-          _error = _text('Не удалось получить подсказку', 'Could not load hint');
+          _error =
+              _text('Не удалось получить подсказку', 'Could not load hint');
         });
       }
     }
   }
 
-  Future<void> _loginWithPassword() async {
-    if (_password.text.isEmpty || _busy) return;
+  Future<void> _loginWithPassword({bool resendCode = false}) async {
+    final password = _password.text;
+    final tfaChallenge = _tfaChallengeId;
+    final code = _tfaCode.text;
+    final verifyTfa = tfaChallenge != null && !resendCode;
+    if (_busy ||
+        _step != 3 ||
+        password.isEmpty ||
+        _challenge == null ||
+        _pollSecret == null ||
+        (verifyTfa && code.length != 6)) {
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -299,22 +312,68 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
           await _api.post('/auth/notification-login/password/', data: {
         'challenge_id': _challenge,
         'poll_secret': _pollSecret,
-        'password': _password.text,
+        'password': password,
+        if (verifyTfa) ...{
+          'tfa_code': code,
+          'tfa_challenge_id': tfaChallenge,
+        },
       });
-      await _completeLogin(
-        Map<String, dynamic>.from(response.data as Map),
-        password: _password.text,
-      );
-    } catch (_) {
-      if (mounted) {
-        final l10n = AppLocalizations.of(context);
+      if (!mounted) return;
+      final data = Map<String, dynamic>.from(response.data as Map);
+      if (data['requires_2fa'] == true) {
+        final challengeId = data['tfa_challenge_id'];
+        if (challengeId is! String || challengeId.isEmpty) {
+          throw const FormatException('Missing 2FA challenge');
+        }
         setState(() {
+          _tfaCode.clear();
+          _tfaChallengeId = challengeId;
           _busy = false;
-          _error = l10n?.authNotificationErrorPasswordFailed ??
-              'Failed to log in. Check your password or start over.';
         });
+        return;
       }
+      if (data['success'] != true) {
+        _showPasswordLoginError(data['code']);
+        return;
+      }
+      await _completeLogin(data, password: password);
+      if (mounted) {
+        _password.clear();
+        _tfaCode.clear();
+      }
+    } on DioException catch (error) {
+      final data = error.response?.data;
+      _showPasswordLoginError(data is Map ? data['code'] : null);
+    } catch (_) {
+      _showPasswordLoginError(null);
     }
+  }
+
+  void _showPasswordLoginError(Object? code) {
+    if (!mounted) return;
+    final l10n = AppLocalizations.of(context);
+    setState(() {
+      _busy = false;
+      _error = switch (code) {
+        'INVALID_TFA_CODE' =>
+          l10n?.authNotificationErrorInvalidCode ?? 'Invalid or expired code.',
+        'TFA_DELIVERY_FAILED' => l10n?.authNotificationErrorSendFailed ??
+            'Failed to send code. Please try again later.',
+        'INVALID_CHALLENGE' ||
+        'SESSION_EXPIRED' ||
+        'TOO_MANY_FAILED_ATTEMPTS' =>
+          l10n?.authNotificationErrorRequestExpired ??
+              'Request rejected or expired.',
+        'RATE_LIMITED' => _text(
+            'Слишком много попыток. Попробуйте позже.',
+            'Too many attempts. Please try again later.',
+          ),
+        _ when _tfaChallengeId != null && code == null =>
+          l10n?.connectionError ?? 'Connection error. Please try again.',
+        _ => l10n?.authNotificationErrorPasswordFailed ??
+            'Failed to log in. Check your password or start over.',
+      };
+    });
   }
 
   Future<void> _completeLogin(
@@ -394,30 +453,38 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
     _identifier.dispose();
     _code.dispose();
     _password.dispose();
+    _tfaCode.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final title = _step == 0
-        ? (l10n?.authNotificationSendingCode ?? 'Sending code')
-        : _step == 1
-            ? (l10n?.authNotificationEnterCode ?? 'Enter code')
-            : _step == 2
-                ? (l10n?.authNotificationConfirmLogin ?? 'Confirm login')
-                : (l10n?.authNotificationPasswordLogin ?? 'Password login');
-    final subtitle = _step == 0
-        ? (l10n?.authNotificationSendingSubtitle ??
-            'The code will be sent to the "Xaneo Notifications" chat. Do not close this screen.')
-        : _step == 1
-            ? (l10n?.authNotificationEnterCodeSubtitle ??
-                'Enter the 6-digit code from the message.')
-            : _step == 2
-                ? (l10n?.authNotificationConfirmSubtitle ??
-                    'Open Xaneo on an already authorized device and check request details.')
-                : (l10n?.authNotificationPasswordSubtitle ??
-                    'This method is only available after a waiting period. Password is not saved.');
+    final awaitingTfa = _step == 3 && _tfaChallengeId != null;
+    final title = awaitingTfa
+        ? (l10n?.dvuhfaktornayaAutentifikatsiya_acdc ??
+            'Two-factor authentication')
+        : _step == 0
+            ? (l10n?.authNotificationSendingCode ?? 'Sending code')
+            : _step == 1
+                ? (l10n?.authNotificationEnterCode ?? 'Enter code')
+                : _step == 2
+                    ? (l10n?.authNotificationConfirmLogin ?? 'Confirm login')
+                    : (l10n?.authNotificationPasswordLogin ?? 'Password login');
+    final subtitle = awaitingTfa
+        ? (l10n?.naVashEmailOtpravlen6_b457 ??
+            'Enter the six-digit code sent to your email.')
+        : _step == 0
+            ? (l10n?.authNotificationSendingSubtitle ??
+                'The code will be sent to the "Xaneo Notifications" chat. Do not close this screen.')
+            : _step == 1
+                ? (l10n?.authNotificationEnterCodeSubtitle ??
+                    'Enter the 6-digit code from the message.')
+                : _step == 2
+                    ? (l10n?.authNotificationConfirmSubtitle ??
+                        'Open Xaneo on an already authorized device and check request details.')
+                    : (l10n?.authNotificationPasswordSubtitle ??
+                        'This method is only available after a waiting period. Password is not saved.');
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: Column(
@@ -470,7 +537,7 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
                 child: Padding(
                     padding: EdgeInsets.all(22),
                     child: CircularProgressIndicator())),
-          if (_step == 3)
+          if (_step == 3 && !awaitingTfa)
             TextField(
               controller: _password,
               autofocus: true,
@@ -478,9 +545,27 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
               enableSuggestions: false,
               autocorrect: false,
               textInputAction: TextInputAction.done,
+              style:
+                  AppStyles.inputText.copyWith(color: context.xaneoTextPrimary),
+              cursorColor: context.xaneoTextPrimary,
               decoration: InputDecoration(
-                labelText: l10n?.parol_5ebe ?? 'Password',
+                filled: false,
+                hintText: l10n?.parol_5ebe ?? 'Password',
+                hintStyle:
+                    AppStyles.inputHint.copyWith(color: context.xaneoTextMuted),
+                border: UnderlineInputBorder(
+                    borderSide: BorderSide(color: context.xaneoDivider)),
+                enabledBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: context.xaneoDivider)),
+                focusedBorder: UnderlineInputBorder(
+                    borderSide: BorderSide(color: context.xaneoTextPrimary)),
+                contentPadding: const EdgeInsets.symmetric(vertical: 16),
                 suffixIcon: IconButton(
+                  tooltip: _obscurePassword
+                      ? _text('Показать пароль', 'Show password')
+                      : _text('Скрыть пароль', 'Hide password'),
+                  color: context.xaneoTextMuted,
+                  iconSize: 20,
                   icon: Icon(_obscurePassword
                       ? Icons.visibility_outlined
                       : Icons.visibility_off_outlined),
@@ -490,7 +575,7 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
               ),
               onSubmitted: (_) => _loginWithPassword(),
             ),
-          if (_step == 3) ...[
+          if (_step == 3 && !awaitingTfa) ...[
             TextButton(
               onPressed: _passwordHintLoading ? null : _showPasswordHint,
               child: Text(_passwordHintLoading
@@ -501,6 +586,18 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
               Text(_passwordHint!.isEmpty
                   ? _text('Подсказка не задана', 'No hint set')
                   : _passwordHint!),
+          ],
+          if (awaitingTfa) ...[
+            SixDigitCodeInput(
+              controller: _tfaCode,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _loginWithPassword(),
+            ),
+            TextButton(
+              onPressed:
+                  _busy ? null : () => _loginWithPassword(resendCode: true),
+              child: Text(l10n?.otpravitKodPovtorno_7703 ?? 'Resend code'),
+            ),
           ],
           if (_error != null)
             Padding(
@@ -517,13 +614,14 @@ class _NotificationLoginPanelState extends State<NotificationLoginPanel> {
               const SizedBox(width: 12),
               Expanded(
                   child: FilledButton(
-                      onPressed: _busy
-                          ? null
-                          : (_step == 0
-                              ? _request
-                              : _step == 1
-                                  ? _verify
-                                  : _loginWithPassword),
+                      onPressed:
+                          _busy || (awaitingTfa && _tfaCode.text.length != 6)
+                              ? null
+                              : (_step == 0
+                                  ? _request
+                                  : _step == 1
+                                      ? _verify
+                                      : _loginWithPassword),
                       child: _busy
                           ? const SizedBox(
                               width: 18,

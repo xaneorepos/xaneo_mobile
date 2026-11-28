@@ -9,11 +9,18 @@ import '../../services/runtime_translations.dart';
 import '../../services/webrtc/call_manager.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../styles/app_styles.dart';
+import '../../widgets/common/base_custom_modal.dart';
+import '../../widgets/common/mobile_modal_style.dart';
 import '../chat/chat_screen.dart';
+import '../../widgets/xb_display_name.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
+import '../../widgets/common/custom_toast.dart';
 
 class ContactsScreen extends StatefulWidget {
-  const ContactsScreen({super.key});
+  const ContactsScreen({super.key, this.onOpenChat, this.showTitle = true});
+
+  final bool Function(ChatModel)? onOpenChat;
+  final bool showTitle;
 
   @override
   State<ContactsScreen> createState() => _ContactsScreenState();
@@ -70,183 +77,21 @@ class _ContactsScreenState extends State<ContactsScreen> {
       _fetchContacts();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '${AppLocalizations.of(context)?.deleteContact ?? 'Delete contact'}: $e',
-            ),
-          ),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.deleteContact ?? 'Delete contact'}: $e',
+          type: ToastType.error,
         );
       }
     }
   }
 
-  void _showAddContactModal() {
-    final usernameCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-    bool isSubmitting = false;
-    String? addError;
-
-    showModalBottomSheet(
+  Future<void> _showAddContactModal() async {
+    final added = await BaseCustomModal.show<bool>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(ctx).viewInsets.bottom,
-              ),
-              child: Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: context.xaneoSurface,
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          (AppLocalizations.of(context)?.dobavitKontakt_2903 ??
-                              'Fallback'),
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.2,
-                            color: context.xaneoTextMuted,
-                          ),
-                        ),
-                        IconButton(
-                          icon: Icon(Icons.close_rounded,
-                              color: context.xaneoTextMuted, size: 20),
-                          onPressed: () => Navigator.of(ctx).pop(),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: usernameCtrl,
-                      style: TextStyle(
-                          color: context.xaneoTextPrimary, fontSize: 14),
-                      decoration: InputDecoration(
-                        hintText: (AppLocalizations.of(context)
-                                ?.nikneymPolzovatelyaUsername_a6ff ??
-                            'Fallback'),
-                        hintStyle: TextStyle(
-                            color: context.xaneoTextMuted, fontSize: 13),
-                        filled: true,
-                        fillColor: context.xaneoOverlay(0.06),
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 12),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: nameCtrl,
-                      style: TextStyle(
-                          color: context.xaneoTextPrimary, fontSize: 14),
-                      decoration: InputDecoration(
-                        hintText: (AppLocalizations.of(context)
-                                ?.otobrazhaemoeImyaNeobyazatelno_340a ??
-                            'Fallback'),
-                        hintStyle: TextStyle(
-                            color: context.xaneoTextMuted, fontSize: 13),
-                        filled: true,
-                        fillColor: context.xaneoOverlay(0.06),
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 12),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none),
-                      ),
-                    ),
-                    if (addError != null) ...[
-                      const SizedBox(height: 8),
-                      Text(addError!,
-                          style: const TextStyle(
-                              color: Colors.redAccent, fontSize: 12)),
-                    ],
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: context.xaneoTextPrimary,
-                          foregroundColor:
-                              Theme.of(context).scaffoldBackgroundColor,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: isSubmitting
-                            ? null
-                            : () async {
-                                final un = usernameCtrl.text
-                                    .trim()
-                                    .replaceAll('@', '');
-                                final cn = nameCtrl.text.trim();
-                                if (un.isEmpty) return;
-
-                                setModalState(() {
-                                  isSubmitting = true;
-                                  addError = null;
-                                });
-
-                                try {
-                                  final apiClient = context.read<ApiClient>();
-                                  await apiClient.dio
-                                      .post('/contacts/create/', data: {
-                                    'username': un,
-                                    if (cn.isNotEmpty) 'custom_name': cn,
-                                  });
-                                  if (context.mounted) {
-                                    Navigator.of(ctx).pop();
-                                    _fetchContacts();
-                                  }
-                                } catch (e) {
-                                  setModalState(() {
-                                    isSubmitting = false;
-                                    addError = (AppLocalizations.of(context)
-                                            ?.neUdalosNaytiIliDobavit_649f ??
-                                        'Fallback');
-                                  });
-                                }
-                              },
-                        child: isSubmitting
-                            ? SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Theme.of(context)
-                                        .scaffoldBackgroundColor),
-                              )
-                            : Text(
-                                RuntimeTranslations.instance.resolve(
-                                  'messenger.contacts.createTitle',
-                                  AppLocalizations.of(context)?.dobavit_5eba ??
-                                      'Fallback',
-                                ),
-                                style: TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 14)),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+      child: const _AddContactModal(),
     );
+    if (mounted && added == true) _fetchContacts();
   }
 
   void _startCall(dynamic contact) {
@@ -300,12 +145,13 @@ class _ContactsScreenState extends State<ContactsScreen> {
       avatar: avatar?.toString(),
       avatarGradient: gradient,
       otherUser: {
-        'id': userId,
+        ...xbContactPerson(contact as Map),
         'username': username,
         'first_name': firstName,
       },
     );
 
+    if (widget.onOpenChat?.call(chatModel) == true) return;
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => ChatScreen(chat: chatModel)),
     );
@@ -326,63 +172,75 @@ class _ContactsScreenState extends State<ContactsScreen> {
           customName.contains(query);
     }).toList();
 
+    final addContact = IconButton(
+      tooltip: AppLocalizations.of(context)?.addContact,
+      icon: FaIcon(FontAwesomeIcons.userPlus,
+          color: context.xaneoTextPrimary, size: 18),
+      onPressed: _showAddContactModal,
+    );
+
     return SafeArea(
       child: Column(
         children: [
           // Заголовок
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            child: Row(
-              children: [
-                Text(
-                  (AppLocalizations.of(context)?.kontakty_7576 ?? 'Fallback'),
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    color: context.xaneoTextPrimary,
-                    fontFamily: null,
+          if (widget.showTitle)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Row(
+                children: [
+                  Text(
+                    (AppLocalizations.of(context)?.kontakty_7576 ?? 'Fallback'),
+                    style: AppStyles.mainScreenTitle.copyWith(
+                      color: context.xaneoTextPrimary,
+                    ),
                   ),
-                ),
-                const Spacer(),
-                IconButton(
-                  icon: FaIcon(FontAwesomeIcons.userPlus,
-                      color: context.xaneoTextPrimary, size: 18),
-                  onPressed: _showAddContactModal,
-                ),
-              ],
+                  const Spacer(),
+                  addContact,
+                ],
+              ),
             ),
-          ),
 
           // Поиск
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-            child: TextField(
-              onChanged: (val) => setState(() => _searchQuery = val),
-              style: TextStyle(color: context.xaneoTextPrimary, fontSize: 14),
-              decoration: InputDecoration(
-                hintText: (AppLocalizations.of(context)?.poiskKontaktov_9a71 ??
-                    'Fallback'),
-                hintStyle:
-                    TextStyle(color: context.xaneoTextMuted, fontSize: 13),
-                prefixIcon: Icon(Icons.search_rounded,
-                    color: context.xaneoTextMuted, size: 20),
-                filled: true,
-                fillColor: context.xaneoSurface,
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: context.xaneoDivider),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: context.xaneoDivider),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: context.xaneoTextMuted),
-                ),
-              ),
+            padding: EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: widget.showTitle ? 4 : 16,
             ),
+            child: Row(children: [
+              Expanded(
+                  child: TextField(
+                onChanged: (val) => setState(() => _searchQuery = val),
+                style: TextStyle(color: context.xaneoTextPrimary, fontSize: 14),
+                decoration: InputDecoration(
+                  hintText:
+                      (AppLocalizations.of(context)?.poiskKontaktov_9a71 ??
+                          'Fallback'),
+                  hintStyle:
+                      TextStyle(color: context.xaneoTextMuted, fontSize: 13),
+                  prefixIcon: Icon(Icons.search_rounded,
+                      color: context.xaneoTextMuted, size: 20),
+                  filled: true,
+                  fillColor: context.xaneoSurface,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.xaneoDivider),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.xaneoDivider),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.xaneoTextMuted),
+                  ),
+                ),
+              )),
+              if (!widget.showTitle) ...[
+                const SizedBox(width: 12),
+                addContact,
+              ],
+            ]),
           ),
 
           const SizedBox(height: 8),
@@ -488,8 +346,12 @@ class _ContactsScreenState extends State<ContactsScreen> {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            Text(
+                                            XbDisplayName(
                                               displayName,
+                                              dio: context
+                                                  .read<ApiClient?>()
+                                                  ?.dio,
+                                              person: xbContactPerson(item),
                                               style: TextStyle(
                                                 fontSize: 15,
                                                 fontWeight: FontWeight.w600,
@@ -582,6 +444,118 @@ class _ContactsScreenState extends State<ContactsScreen> {
                           ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _AddContactModal extends BaseCustomModal {
+  const _AddContactModal();
+
+  @override
+  State<_AddContactModal> createState() => _AddContactModalState();
+}
+
+class _AddContactModalState extends BaseCustomModalState<_AddContactModal> {
+  final _username = TextEditingController();
+  final _name = TextEditingController();
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  bool get fitContent => true;
+
+  @override
+  void dispose() {
+    _username.dispose();
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final username = _username.text.trim().replaceAll('@', '');
+    final name = _name.text.trim();
+    if (_submitting || username.isEmpty) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      await context.read<ApiClient>().dio.post('/contacts/create/', data: {
+        'username': username,
+        if (name.isNotEmpty) 'custom_name': name,
+      });
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _error = AppLocalizations.of(context)?.neUdalosNaytiIliDobavit_649f ??
+            'Could not find or add this contact.';
+      });
+    }
+  }
+
+  @override
+  Widget buildContent(BuildContext context, ScrollController scrollController) {
+    final l10n = AppLocalizations.of(context);
+    return PopScope(
+      canPop: !_submitting,
+      child: SingleChildScrollView(
+        controller: scrollController,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            MobileModalHeader(
+              title: Text(l10n?.dobavitKontakt_2903 ?? 'Add contact'),
+              trailing: MobileModalCloseButton(enabled: !_submitting),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _username,
+              enabled: !_submitting,
+              textInputAction: TextInputAction.next,
+              decoration: InputDecoration(
+                hintText: l10n?.nikneymPolzovatelyaUsername_a6ff ?? 'Username',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _name,
+              enabled: !_submitting,
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                hintText: l10n?.otobrazhaemoeImyaNeobyazatelno_340a ??
+                    'Display name (optional)',
+              ),
+            ),
+            if (_error case final error?) ...[
+              const SizedBox(height: 8),
+              Semantics(
+                liveRegion: true,
+                child: Text(error,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
+              ),
+            ],
+            const SizedBox(height: 16),
+            MobileModalFooter(
+              child: FilledButton(
+                onPressed: _submitting ? null : _submit,
+                child: _submitting
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(RuntimeTranslations.instance.resolve(
+                        'messenger.contacts.createTitle',
+                        l10n?.dobavit_5eba ?? 'Add',
+                      )),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

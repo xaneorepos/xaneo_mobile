@@ -8,11 +8,14 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/api/api_client.dart';
+import '../../services/privacy_settings_state.dart';
 import '../../services/notifications/notification_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../services/update/update_service.dart';
 import '../../models/update/app_version_info.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
+import 'confirm_action_modal.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 import '../../l10n/appearance_strings.dart';
 import '../../screens/qr_scan_screen.dart';
@@ -23,6 +26,9 @@ import '../../styles/app_styles.dart';
 import 'color_picker_modal.dart';
 import 'avatar_cropper.dart';
 import 'avatar_widget.dart';
+import 'custom_toast.dart';
+import 'xaneo_text_selection_menu.dart';
+import 'inline_dropdown.dart';
 
 // ─── 1. Личные данные (Personal Modal) ───────────────────────────────────────
 
@@ -163,98 +169,84 @@ class _MobilePersonalModalState
   @override
   Widget buildContent(BuildContext context, ScrollController scrollController) {
     final l10n = AppLocalizations.of(context)!;
-    return ListView(
+    final email = context.select((AuthProvider auth) => auth.user?.email);
+    return MobileModalFormLayout(
+      header: MobileModalHeader(
+        title: Text(l10n.personalData),
+        trailing: const MobileModalCloseButton(),
+      ),
       controller: scrollController,
-      padding: const EdgeInsets.only(bottom: 24),
-      children: [
-        // Заголовок
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 16),
+          _buildAvatarEditor(),
+          const SizedBox(height: 18),
+          _buildTextField(l10n.yourName, _firstNameCtrl, hint: l10n.yourName),
+          const SizedBox(height: 14),
+          _buildTextField(l10n.nickname, _usernameCtrl, hint: '@username'),
+          const SizedBox(height: 14),
+          _buildTextArea(l10n.aboutMe, _bioCtrl, hint: l10n.aboutMeHint),
+          if (email != null && email.trim().isNotEmpty) ...[
+            const SizedBox(height: 14),
             Text(
-              l10n.personalData,
+              l10n.email,
               style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.2,
-                color: context.xaneoTextMuted,
-                fontFamily: null,
+                color: context.xaneoTextSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
               ),
             ),
-            IconButton(
-              icon: Icon(Icons.close_rounded,
-                  color: context.xaneoTextMuted, size: 20),
-              onPressed: () => Navigator.of(context).pop(),
+            const SizedBox(height: 6),
+            SelectableText(
+              email,
+              style: TextStyle(color: context.xaneoTextSecondary, fontSize: 14),
             ),
           ],
-        ),
-        const SizedBox(height: 16),
-
-        _buildAvatarEditor(),
-        const SizedBox(height: 18),
-
-        _buildTextField(l10n.yourName, _firstNameCtrl, hint: l10n.yourName),
-        const SizedBox(height: 14),
-
-        _buildTextField(l10n.nickname, _usernameCtrl, hint: '@username'),
-        const SizedBox(height: 14),
-
-        _buildTextArea(l10n.aboutMe, _bioCtrl, hint: l10n.aboutMeHint),
-        const SizedBox(height: 20),
-
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(_error!,
-                style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
-          ),
-        if (_success != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(_success!,
-                style: const TextStyle(color: Color(0xFF4ADE80), fontSize: 12)),
-          ),
-
-        // Кнопка Сохранить
-        ElevatedButton(
-          onPressed: _isSaving ? null : _save,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: context.xaneoTextPrimary,
-            foregroundColor: Theme.of(context).scaffoldBackgroundColor,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            elevation: 0,
-          ),
-          child: _isSaving
-              ? SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: context.xaneoTextPrimary),
-                )
-              : Text(l10n.save,
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-        ),
-        const SizedBox(height: 14),
-        OutlinedButton.icon(
-          onPressed: _isDeleting ? null : _confirmDeleteAccount,
-          style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.redAccent,
-            side: BorderSide(
-              color: Colors.redAccent.withValues(alpha: 0.45),
+          const SizedBox(height: 20),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(_error!,
+                  style:
+                      const TextStyle(color: Colors.redAccent, fontSize: 12)),
             ),
+          if (_success != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(_success!,
+                  style:
+                      const TextStyle(color: Color(0xFF4ADE80), fontSize: 12)),
+            ),
+          const SizedBox(height: 14),
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
+            onPressed: _isDeleting ? null : _confirmDeleteAccount,
+            icon: _isDeleting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.delete_outline_rounded, size: 19),
+            label: Text(l10n.deleteAccount),
           ),
-          icon: _isDeleting
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.delete_outline_rounded, size: 19),
-          label: Text(l10n.deleteAccount),
-        ),
-      ],
+        ],
+      ),
+      action: FilledButton(
+        onPressed: _isSaving ? null : _save,
+        child: _isSaving
+            ? SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: context.xaneoTextPrimary),
+              )
+            : Text(l10n.save,
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+      ),
     );
   }
 
@@ -442,23 +434,8 @@ class _MobilePersonalModalState
               fontSize: 14),
           decoration: InputDecoration(
             hintText: hint,
-            hintStyle: TextStyle(color: context.xaneoTextMuted, fontSize: 13),
-            filled: true,
-            fillColor: context.xaneoOverlay(readOnly ? 0.03 : 0.06),
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: context.xaneoDivider),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: context.xaneoDivider),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: context.xaneoTextMuted, width: 1.5),
-            ),
           ),
         ),
         if (note != null) ...[
@@ -487,23 +464,8 @@ class _MobilePersonalModalState
           style: TextStyle(color: context.xaneoTextPrimary, fontSize: 14),
           decoration: InputDecoration(
             hintText: hint,
-            hintStyle: TextStyle(color: context.xaneoTextMuted, fontSize: 13),
-            filled: true,
-            fillColor: context.xaneoOverlay(0.06),
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: context.xaneoDivider),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: context.xaneoDivider),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: context.xaneoTextMuted, width: 1.5),
-            ),
           ),
         ),
       ],
@@ -549,23 +511,9 @@ class _MobileDeleteAccountConfirmModalState
       controller: scrollController,
       padding: const EdgeInsets.only(bottom: 24),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '${l10n.deleteAccount}?',
-                style: TextStyle(
-                  color: context.xaneoTextPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            IconButton(
-              onPressed: () => Navigator.of(context).pop(),
-              icon: Icon(Icons.close_rounded, color: context.xaneoTextMuted),
-            ),
-          ],
+        MobileModalHeader(
+          title: Text('${l10n.deleteAccount}?'),
+          trailing: const MobileModalCloseButton(),
         ),
         const SizedBox(height: 12),
         Text(
@@ -584,7 +532,7 @@ class _MobileDeleteAccountConfirmModalState
         Row(
           children: [
             Expanded(
-              child: OutlinedButton(
+              child: TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: Text(l10n.cancel),
               ),
@@ -593,8 +541,8 @@ class _MobileDeleteAccountConfirmModalState
             Expanded(
               child: FilledButton(
                 onPressed: () => _submit(_passwordController.text),
-                style:
-                    FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+                style: FilledButton.styleFrom(
+                    backgroundColor: MobileModalStyle.destructiveColor),
                 child: Text(l10n.delete),
               ),
             ),
@@ -626,6 +574,36 @@ class MobilePrivacyModal extends BaseCustomModal {
   State<MobilePrivacyModal> createState() => _MobilePrivacyModalState();
 }
 
+enum _PrivacySetting {
+  messages('who_can_message'),
+  calls('who_can_call'),
+  voice('who_can_record_voice'),
+  files('who_can_send_files'),
+  invitations('who_can_invite'),
+  avatar('who_sees_avatar'),
+  online('who_sees_online_time');
+
+  const _PrivacySetting(this.apiKey);
+
+  final String apiKey;
+}
+
+enum _PrivacyAudience {
+  all(Icons.language_rounded),
+  contacts(Icons.people_outline_rounded),
+  nobody(Icons.block_rounded);
+
+  const _PrivacyAudience(this.icon);
+
+  final IconData icon;
+
+  String label(AppLocalizations? strings) => switch (this) {
+    all => strings?.vse_984b ?? 'All',
+    contacts => strings?.kontakty_7576 ?? 'Contacts',
+    nobody => strings?.nikto_ba19 ?? 'Nobody',
+  };
+}
+
 class _MobilePrivacyModalState
     extends BaseCustomModalState<MobilePrivacyModal> {
   @override
@@ -633,76 +611,74 @@ class _MobilePrivacyModalState
   @override
   double get initialExtent => 0.75;
 
-  String _whoCanMessage = 'all';
-  String _whoCanCall = 'all';
-  String _whoCanRecordVoice = 'all';
-  String _whoCanSendFiles = 'all';
-  String _whoCanInvite = 'all';
-  String _whoSeesAvatar = 'all';
-  String _whoSeesOnlineTime = 'all';
+  late final PrivacySettingsState _privacy;
+  late final ApiClient _api;
+  final _openDropdown = ValueNotifier<Object?>(null);
   bool _isLoading = true;
   bool _isSaving = false;
   String? _error;
   String? _success;
 
+  bool get _canEdit => !_isSaving && _success == null;
+  bool get _canSave => _canEdit && !_isLoading && _privacy.hasChanges;
+
   @override
   void initState() {
     super.initState();
+    _api = context.read<ApiClient>();
+    _privacy = PrivacySettingsState(
+      _api.dio.options.baseUrl,
+      context.read<AuthProvider>().user?.id.toString(),
+    );
     _loadPrivacy();
   }
 
   Future<void> _loadPrivacy() async {
-    await Future<void>.delayed(const Duration(milliseconds: 250));
+    await _privacy.readCache();
     if (!mounted) return;
+    setState(() {});
     try {
-      final apiClient = context.read<ApiClient>();
-      final res = await apiClient.dio.get('/user/privacy-settings/');
-      final d = res.data?['privacy_settings'] ?? res.data ?? {};
-      if (mounted) {
-        setState(() {
-          _whoCanMessage = d['who_can_message'] ?? 'all';
-          _whoCanCall = d['who_can_call'] ?? 'all';
-          _whoCanRecordVoice = d['who_can_record_voice'] ?? 'all';
-          _whoCanSendFiles = d['who_can_send_files'] ?? 'all';
-          _whoCanInvite = d['who_can_invite'] ?? 'all';
-          _whoSeesAvatar = d['who_sees_avatar'] ?? 'all';
-          _whoSeesOnlineTime = d['who_sees_online_time'] ?? 'all';
-          _isLoading = false;
-        });
+      final response = await _api.dio.get('/user/privacy-settings/');
+      if (!_privacy.applySnapshot(response.data)) {
+        throw const FormatException('Invalid privacy settings');
       }
+      await _privacy.writeCache();
     } catch (_) {
+      if (mounted) {
+        _error = AppLocalizations.of(context)?.neUdalosZagruzitNastroyki_f753 ??
+            'Could not load settings';
+      }
+    } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _save() async {
+    if (!_canSave) return;
+    final changes = _privacy.changes;
+    _openDropdown.value = null;
     setState(() {
       _isSaving = true;
       _error = null;
-      _success = null;
     });
     try {
-      final apiClient = context.read<ApiClient>();
-      await apiClient.dio.patch('/user/privacy-settings/', data: {
-        'who_can_message': _whoCanMessage,
-        'who_can_call': _whoCanCall,
-        'who_can_record_voice': _whoCanRecordVoice,
-        'who_can_send_files': _whoCanSendFiles,
-        'who_can_invite': _whoCanInvite,
-        'who_sees_avatar': _whoSeesAvatar,
-        'who_sees_online_time': _whoSeesOnlineTime,
-      });
+      final response = await _api.dio.patch(
+        '/user/privacy-settings/',
+        data: changes,
+      );
+      _privacy.confirmSave(changes, response.data);
+      await _privacy.writeCache();
 
-      if (mounted) {
-        setState(() {
-          _isSaving = false;
-          _success = (AppLocalizations.of(context)
-                  ?.nastroykiPrivatnostiSohraneny_447c ??
-              'Fallback');
-        });
-        Future.delayed(const Duration(milliseconds: 1500), () {
-          if (mounted) Navigator.of(context).pop();
-        });
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _success =
+            AppLocalizations.of(context)?.nastroykiPrivatnostiSohraneny_447c ??
+            'Privacy settings saved';
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop();
       }
     } catch (e) {
       if (mounted) {
@@ -716,120 +692,102 @@ class _MobilePrivacyModalState
   }
 
   @override
+  void dispose() {
+    _openDropdown.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget buildContent(BuildContext context, ScrollController scrollController) {
-    if (_isLoading) {
-      return Center(
-        child: CircularProgressIndicator(color: context.xaneoTextPrimary),
-      );
-    }
-
-    var options = [
-      ('all', (AppLocalizations.of(context)?.vse_984b ?? 'Fallback')),
-      ('contacts', (AppLocalizations.of(context)?.kontakty_7576 ?? 'Fallback')),
-      ('nobody', (AppLocalizations.of(context)?.nikto_ba19 ?? 'Fallback')),
-    ];
-
-    return ListView(
+    final strings = AppLocalizations.of(context);
+    return MobileModalFormLayout(
+      pinAction: true,
+      header: MobileModalHeader(
+        title: Text(strings?.privatnost_3098 ?? 'Privacy'),
+        trailing: const MobileModalCloseButton(),
+      ),
       controller: scrollController,
-      padding: const EdgeInsets.only(bottom: 24),
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              (AppLocalizations.of(context)?.privatnost_3098 ?? 'Fallback'),
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.2,
-                color: context.xaneoTextMuted,
-                fontFamily: null,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _sectionHeader(strings?.kommunikatsii_e9b8 ?? 'Communication'),
+          _buildAudienceRow(
+            _PrivacySetting.messages,
+            strings?.ktoMozhetPisat_3322 ?? 'Who can write',
+            strings,
+          ),
+          _buildAudienceRow(
+            _PrivacySetting.calls,
+            strings?.ktoMozhetZvonit_c427 ?? 'Who can call',
+            strings,
+          ),
+          _buildAudienceRow(
+            _PrivacySetting.voice,
+            strings?.zapisGolosovyh_8073 ?? 'Voice messages',
+            strings,
+          ),
+          _buildAudienceRow(
+            _PrivacySetting.files,
+            strings?.otpravkaFaylov_aaca ?? 'Sending files',
+            strings,
+          ),
+          _buildAudienceRow(
+            _PrivacySetting.invitations,
+            strings?.priglashatVGruppy_3631 ?? 'Group invitations',
+            strings,
+          ),
+          const SizedBox(height: 16),
+          _sectionHeader(
+            strings?.vidimostProfilya_448f ?? 'Profile visibility',
+          ),
+          _buildAudienceRow(
+            _PrivacySetting.avatar,
+            strings?.ktoViditAvatar_b5d8 ?? 'Who can see my avatar',
+            strings,
+          ),
+          _buildAudienceRow(
+            _PrivacySetting.online,
+            strings?.vremyaVSeti_be29 ?? 'Online time',
+            strings,
+          ),
+          const SizedBox(height: 20),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                _error!,
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
               ),
             ),
-            IconButton(
-              icon: Icon(Icons.close_rounded,
-                  color: context.xaneoTextMuted, size: 20),
-              onPressed: () => Navigator.of(context).pop(),
+          if (_success != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                _success!,
+                style: const TextStyle(color: Color(0xFF4ADE80), fontSize: 12),
+              ),
             ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        _sectionHeader(
-            (AppLocalizations.of(context)?.kommunikatsii_e9b8 ?? 'Fallback')),
-        _buildDropdownRow(
-            (AppLocalizations.of(context)?.ktoMozhetPisat_3322 ?? 'Fallback'),
-            _whoCanMessage,
-            options,
-            (v) => setState(() => _whoCanMessage = v)),
-        _buildDropdownRow(
-            (AppLocalizations.of(context)?.ktoMozhetZvonit_c427 ?? 'Fallback'),
-            _whoCanCall,
-            options,
-            (v) => setState(() => _whoCanCall = v)),
-        _buildDropdownRow(
-            (AppLocalizations.of(context)?.zapisGolosovyh_8073 ?? 'Fallback'),
-            _whoCanRecordVoice,
-            options,
-            (v) => setState(() => _whoCanRecordVoice = v)),
-        _buildDropdownRow(
-            (AppLocalizations.of(context)?.otpravkaFaylov_aaca ?? 'Fallback'),
-            _whoCanSendFiles,
-            options,
-            (v) => setState(() => _whoCanSendFiles = v)),
-        _buildDropdownRow(
-            (AppLocalizations.of(context)?.priglashatVGruppy_3631 ??
-                'Fallback'),
-            _whoCanInvite,
-            options,
-            (v) => setState(() => _whoCanInvite = v)),
-        const SizedBox(height: 16),
-        _sectionHeader((AppLocalizations.of(context)?.vidimostProfilya_448f ??
-            'Fallback')),
-        _buildDropdownRow(
-            (AppLocalizations.of(context)?.ktoViditAvatar_b5d8 ?? 'Fallback'),
-            _whoSeesAvatar,
-            options,
-            (v) => setState(() => _whoSeesAvatar = v)),
-        _buildDropdownRow(
-            (AppLocalizations.of(context)?.vremyaVSeti_be29 ?? 'Fallback'),
-            _whoSeesOnlineTime,
-            options,
-            (v) => setState(() => _whoSeesOnlineTime = v)),
-        const SizedBox(height: 20),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(_error!,
-                style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
-          ),
-        if (_success != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(_success!,
-                style: const TextStyle(color: Color(0xFF4ADE80), fontSize: 12)),
-          ),
-        ElevatedButton(
-          onPressed: _isSaving ? null : _save,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: context.xaneoTextPrimary,
-            foregroundColor: Theme.of(context).scaffoldBackgroundColor,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            elevation: 0,
-          ),
-          child: _isSaving
-              ? SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: context.xaneoSurface),
-                )
-              : Text(
-                  (AppLocalizations.of(context)?.sohranit_74ea ?? 'Fallback'),
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-        ),
-      ],
+        ],
+      ),
+      action: FilledButton(
+        onPressed: _canSave ? _save : null,
+        child: _isSaving
+            ? SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: context.xaneoSurface,
+                ),
+              )
+            : Text(
+                strings?.sohranit_74ea ?? 'Save',
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+      ),
     );
   }
 
@@ -839,54 +797,41 @@ class _MobilePrivacyModalState
       child: Text(
         title,
         style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.2,
-            color: context.xaneoTextMuted),
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.2,
+          color: context.xaneoTextMuted,
+        ),
       ),
     );
   }
 
-  Widget _buildDropdownRow(String label, String value,
-      List<(String, String)> options, ValueChanged<String> onChanged) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label,
-              style:
-                  TextStyle(fontSize: 13, color: context.xaneoTextSecondary)),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: context.xaneoOverlay(0.06),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: context.xaneoDivider),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: value,
-                isDense: true,
-                dropdownColor: context.xaneoSurfaceElevated,
-                style: TextStyle(
-                    fontSize: 12,
-                    color: context.xaneoTextPrimary,
-                    fontWeight: FontWeight.w500),
-                items: options
-                    .map(
-                        (o) => DropdownMenuItem(value: o.$1, child: Text(o.$2)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) onChanged(v);
-                },
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildAudienceRow(
+    _PrivacySetting setting,
+    String label,
+    AppLocalizations? strings,
+  ) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: InlineDropdown<String?>(
+          group: _openDropdown,
+          compact: true,
+          label: label,
+          value: _privacy[setting.apiKey],
+          hint: '—',
+          options: [
+            for (final option in _PrivacyAudience.values)
+              InlineDropdownOption(option.name, option.label(strings), icon: option.icon),
+          ],
+          onChanged: _canEdit
+              ? (option) {
+                  if (option != null) {
+                    setState(() => _privacy.edit(setting.apiKey, option));
+                  }
+                }
+              : null,
+        ),
+      );
 }
 
 // ─── 3. Внешний вид (Appearance Modal) ───────────────────────────────────────
@@ -913,8 +858,9 @@ class _MobileAppearanceModalState
   void initState() {
     super.initState();
     SharedPreferences.getInstance().then((prefs) {
-      if (mounted) setState(() => _backgroundConnectionEnabled =
-          prefs.getBool('background_connection_enabled') ?? true);
+      if (mounted)
+        setState(() => _backgroundConnectionEnabled =
+            prefs.getBool('background_connection_enabled') ?? true);
     });
   }
 
@@ -931,25 +877,9 @@ class _MobileAppearanceModalState
       controller: scrollController,
       padding: const EdgeInsets.only(bottom: 24),
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              AppearanceStrings.of(context).get('chatSection'),
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.2,
-                color: context.xaneoTextMuted,
-                fontFamily: null,
-              ),
-            ),
-            IconButton(
-              icon: Icon(Icons.close_rounded,
-                  color: context.xaneoTextMuted, size: 20),
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-          ],
+        MobileModalHeader(
+          title: Text(AppearanceStrings.of(context).get('chatSection')),
+          trailing: const MobileModalCloseButton(),
         ),
         const SizedBox(height: 12),
         _switchRow(
@@ -998,7 +928,8 @@ class _MobileAppearanceModalState
         _buildNotificationStylePicker(context, appearance),
         SwitchListTile(
           title: const Text('Фоновое соединение для звонков и сообщений'),
-          subtitle: const Text('Поддерживать прямое соединение с Xaneo, пока приложение работает'),
+          subtitle: const Text(
+              'Поддерживать прямое соединение с Xaneo, пока приложение работает'),
           value: _backgroundConnectionEnabled,
           onChanged: (enabled) async {
             await NotificationService().setBackgroundConnectionEnabled(enabled);
@@ -1123,10 +1054,10 @@ class _MobileAppearanceModalState
       }
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('${l10n.wallpaperUploadFailed}: $error'),
-        ),
+      CustomToast.show(
+        context,
+        '${l10n.wallpaperUploadFailed}: $error',
+        type: ToastType.error,
       );
     }
   }
@@ -1553,25 +1484,15 @@ class _MobileSecurityModalState
   }
 
   Future<void> _terminateAllSessions() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await ConfirmActionModal.confirm(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(_text('Завершить все сеансы и быстрые входы',
-            'End all sessions and quick logins')),
-        content: Text(_text(
-            'Все устройства выйдут из аккаунта. Сохранённый быстрый вход также перестанет работать.',
-            'All devices will be signed out. Saved quick logins will stop working too.')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(MaterialLocalizations.of(dialogContext).cancelButtonLabel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(_text('Завершить', 'End sessions')),
-          ),
-        ],
-      ),
+      title: _text('Завершить все сеансы и быстрые входы',
+          'End all sessions and quick logins'),
+      message: _text(
+          'Все устройства выйдут из аккаунта. Сохранённый быстрый вход также перестанет работать.',
+          'All devices will be signed out. Saved quick logins will stop working too.'),
+      confirmLabel: _text('Завершить', 'End sessions'),
+      destructive: true,
     );
     if (confirmed != true || !mounted) return;
     setState(() {
@@ -1580,12 +1501,14 @@ class _MobileSecurityModalState
     });
     final auth = context.read<AuthProvider>();
     try {
-      final response = await context.read<ApiClient>().delete('/security/sessions/');
+      final response =
+          await context.read<ApiClient>().delete('/security/sessions/');
       final data = response.data is Map
           ? Map<String, dynamic>.from(response.data as Map)
           : <String, dynamic>{};
       if (data['success'] != true) {
-        throw StateError(data['error']?.toString() ?? 'Failed to terminate sessions');
+        throw StateError(
+            data['error']?.toString() ?? 'Failed to terminate sessions');
       }
       final storage = auth.authService.tokenStorage;
       final accountKey = await storage.getActiveAccountKey();
@@ -1611,25 +1534,9 @@ class _MobileSecurityModalState
       controller: scrollController,
       padding: const EdgeInsets.only(bottom: 24),
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              (AppLocalizations.of(context)?.bezopasnost_fcbc ?? 'Fallback'),
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.2,
-                color: context.xaneoTextMuted,
-                fontFamily: null,
-              ),
-            ),
-            IconButton(
-              icon: Icon(Icons.close_rounded,
-                  color: context.xaneoTextMuted, size: 20),
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-          ],
+        MobileModalHeader(
+          title: Text(l10n?.bezopasnost_fcbc ?? 'Security'),
+          trailing: const MobileModalCloseButton(),
         ),
         const SizedBox(height: 12),
         if (_isLoading)
@@ -1671,6 +1578,7 @@ class _MobileSecurityModalState
             const SizedBox(height: 10),
             TextField(
               controller: _codeController,
+              contextMenuBuilder: XaneoTextSelectionMenu.forField,
               enabled: !_isBusy,
               keyboardType: TextInputType.number,
               maxLength: 6,
@@ -1882,47 +1790,16 @@ class _MobileAboutModalState extends BaseCustomModalState<MobileAboutModal> {
 
     return SingleChildScrollView(
       controller: scrollController,
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Color(0xFF2563EB).withAlpha(30),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: const Icon(Icons.info_outline_rounded,
-                    color: Color(0xFF2563EB), size: 28),
-              ),
-              const SizedBox(width: 16),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Xaneo Mobile v2',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: isDark ? Colors.white : Colors.black87,
-                      fontFamily: null,
-                    ),
-                  ),
-                  Text(
-                    (AppLocalizations.of(context)
-                            ?.zaschischennyyMessendzher_2f59 ??
-                        'Fallback'),
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDark ? Colors.white60 : Colors.black54,
-                      fontFamily: null,
-                    ),
-                  ),
-                ],
-              ),
-            ],
+          MobileModalHeader(
+            title: Text('Xaneo Mobile'),
+            subtitle:
+                AppLocalizations.of(context)?.zaschischennyyMessendzher_2f59,
+            leading: const Icon(Icons.info_outline_rounded, size: 22),
+            trailing: const MobileModalCloseButton(),
           ),
           const SizedBox(height: 24),
           if (_status != null) ...[
@@ -1950,7 +1827,7 @@ class _MobileAboutModalState extends BaseCustomModalState<MobileAboutModal> {
           SizedBox(
             width: double.infinity,
             height: 48,
-            child: ElevatedButton.icon(
+            child: FilledButton.icon(
               onPressed: _isChecking ? null : _checkUpdate,
               icon: _isChecking
                   ? const SizedBox(
@@ -1962,12 +1839,6 @@ class _MobileAboutModalState extends BaseCustomModalState<MobileAboutModal> {
                   ? (AppLocalizations.of(context)?.proverka_13bc ?? 'Fallback')
                   : (AppLocalizations.of(context)?.proveritObnovleniya_ab45 ??
                       'Fallback')),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2563EB),
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-              ),
             ),
           ),
           if (_foundUpdate != null) ...[
@@ -1986,12 +1857,6 @@ class _MobileAboutModalState extends BaseCustomModalState<MobileAboutModal> {
                 icon: const Icon(Icons.download_rounded),
                 label: Text(
                     '${AppLocalizations.of(context)?.downloadVersion ?? 'Download'} v${_foundUpdate!.version}'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.greenAccent,
-                  side: const BorderSide(color: Colors.greenAccent),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
-                ),
               ),
             ),
           ],

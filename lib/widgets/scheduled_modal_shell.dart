@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'scheduled_modal_style.dart';
 import 'common/base_custom_modal.dart';
 
 /// Scheduled messages share the app's mobile bottom-sheet surface and motion.
@@ -35,7 +34,5 @@ class _ScheduledModalShellState
   @override
   Widget buildContent(
           BuildContext context, ScrollController scrollController) =>
-      Theme(
-          data: ScheduledModalStyle.of(context).theme(Theme.of(context)),
-          child: widget.child);
+      widget.child;
 }

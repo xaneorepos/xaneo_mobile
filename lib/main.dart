@@ -546,7 +546,8 @@ class XaneoApp extends StatelessWidget {
   }
 
   ThemeData _applyXnx(ThemeData base, AppearanceProvider appearance, bool dark) {
-    if (appearance.xnxTheme == null) {
+    final xnx = appearance.interfaceXnxTheme;
+    if (xnx == null) {
       return applyAppearanceFont(base, appearance.fontFamily);
     }
     Color color(String key, Color fallback) =>
@@ -556,7 +557,7 @@ class XaneoApp extends StatelessWidget {
     final surface = color('surface', base.cardColor);
     final foreground = color('text', scheme.onSurface);
     final accent = color('accent', scheme.primary);
-    final radius = appearance.xnxTheme!.radius.toDouble();
+    final radius = xnx.radius.toDouble();
     final themed = base.copyWith(
       scaffoldBackgroundColor: bg,
       canvasColor: bg,

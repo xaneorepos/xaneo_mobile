@@ -5,6 +5,7 @@ import '../../l10n/community_settings_localizations.dart';
 import '../../styles/app_styles.dart';
 
 import 'base_custom_modal.dart';
+import 'confirm_action_modal.dart';
 
 enum ChatContextAction { settings, pin, archive, mute, clearHistory, delete }
 
@@ -104,16 +105,19 @@ class _ChatContextMenuState extends BaseCustomModalState<ChatContextMenu> {
         ),
     ];
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: actions
-          .map(
-            (entry) => _ChatMenuTile(
-              entry: entry,
-              onTap: () => Navigator.of(context).pop(entry.action),
-            ),
-          )
-          .toList(),
+    return ListView.separated(
+      controller: scrollController,
+      shrinkWrap: true,
+      padding: EdgeInsets.zero,
+      itemCount: actions.length,
+      separatorBuilder: (_, __) => const Divider(height: 1),
+      itemBuilder: (context, index) {
+        final entry = actions[index];
+        return _ChatMenuTile(
+          entry: entry,
+          onTap: () => Navigator.of(context).pop(entry.action),
+        );
+      },
     );
   }
 }
@@ -140,142 +144,40 @@ class _ChatMenuTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color =
-        entry.destructive ? Colors.redAccent : context.xaneoTextPrimary;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 28,
-                child: FaIcon(entry.icon, size: 17, color: color),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  entry.label,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    final color = entry.destructive
+        ? Theme.of(context).colorScheme.error
+        : context.xaneoTextSecondary;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: FaIcon(entry.icon, size: 18, color: color),
+      title: Text(entry.label,
+          style: entry.destructive ? TextStyle(color: color) : null),
+      onTap: onTap,
     );
   }
 }
 
-class ChatActionConfirmationModal extends BaseCustomModal {
+class ChatActionConfirmationModal extends ConfirmActionModal {
   const ChatActionConfirmationModal({
     super.key,
-    required this.title,
-    required this.message,
-    required this.confirmLabel,
-  });
-
-  final String title;
-  final String message;
-  final String confirmLabel;
+    required super.title,
+    required super.message,
+    required super.confirmLabel,
+  }) : super(destructive: true);
 
   static Future<bool> confirm({
     required BuildContext context,
     required String title,
     required String message,
     required String confirmLabel,
-  }) async {
-    return await BaseCustomModal.show<bool>(
-          context: context,
-          child: ChatActionConfirmationModal(
-            title: title,
-            message: message,
-            confirmLabel: confirmLabel,
-          ),
-        ) ??
-        false;
-  }
-
-  @override
-  State<ChatActionConfirmationModal> createState() =>
-      _ChatActionConfirmationModalState();
-}
-
-class _ChatActionConfirmationModalState
-    extends BaseCustomModalState<ChatActionConfirmationModal> {
-  @override
-  bool get fitContent => true;
-
-  @override
-  Widget buildContent(BuildContext context, ScrollController scrollController) {
-    final l10n = AppLocalizations.of(context)!;
-    final actionShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(16),
-    );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          widget.title,
-          style: TextStyle(
-            color: context.xaneoTextPrimary,
-            fontSize: 19,
-            fontWeight: FontWeight.w700,
-          ),
+  }) async =>
+      await BaseCustomModal.show<bool>(
+        context: context,
+        child: ChatActionConfirmationModal(
+          title: title,
+          message: message,
+          confirmLabel: confirmLabel,
         ),
-        const SizedBox(height: 10),
-        Text(
-          widget.message,
-          style: TextStyle(
-            color: context.xaneoTextSecondary,
-            fontSize: 14,
-            height: 1.4,
-          ),
-        ),
-        const SizedBox(height: 20),
-        Row(
-          children: [
-            Expanded(
-              child: SizedBox(
-                height: 48,
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(shape: actionShape),
-                  onPressed: () => Navigator.of(context).pop(false),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(l10n.cancel),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: SizedBox(
-                height: 48,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.redAccent,
-                    shape: actionShape,
-                  ),
-                  onPressed: () => Navigator.of(context).pop(true),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(widget.confirmLabel),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
+      ) ??
+      false;
 }

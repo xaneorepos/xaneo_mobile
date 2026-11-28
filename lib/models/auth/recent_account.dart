@@ -6,6 +6,7 @@ class RecentAccount {
   final String username;
   final String email;
   final String? firstName;
+  final List<String> nameEmojis;
   final String? avatar;
   final DateTime lastLogin;
   final DateTime firstLogin;
@@ -22,6 +23,7 @@ class RecentAccount {
     required this.username,
     required this.email,
     this.firstName,
+    this.nameEmojis = const [],
     this.avatar,
     required this.lastLogin,
     required this.firstLogin,
@@ -41,6 +43,9 @@ class RecentAccount {
       username: json['username'] as String,
       email: json['email'] as String,
       firstName: (fName != null && fName.isNotEmpty) ? fName : null,
+      nameEmojis: json['name_emojis'] is List
+          ? (json['name_emojis'] as List).whereType<String>().take(1).toList()
+          : const [],
       avatar: json['avatar'] as String?,
       lastLogin: DateTime.parse(json['last_login'] as String),
       firstLogin: DateTime.parse(json['first_login'] as String),
@@ -58,6 +63,7 @@ class RecentAccount {
       'username': username,
       'email': email,
       'first_name': firstName,
+      'name_emojis': nameEmojis,
       'avatar': avatar,
       'last_login': lastLogin.toIso8601String(),
       'first_login': firstLogin.toIso8601String(),
@@ -88,6 +94,8 @@ class RecentAccount {
       username: username ?? this.username,
       email: email ?? this.email,
       avatar: avatar ?? this.avatar,
+      firstName: firstName,
+      nameEmojis: nameEmojis,
       lastLogin: lastLogin ?? this.lastLogin,
       firstLogin: firstLogin ?? this.firstLogin,
       avatarGradient: avatarGradient ?? this.avatarGradient,

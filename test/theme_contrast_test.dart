@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xaneo/styles/app_styles.dart';
 import 'package:xaneo/widgets/common/confirm_action_modal.dart';
+import 'package:xaneo/widgets/common/mobile_modal_style.dart';
 
 void main() {
   for (final brightness in Brightness.values) {
@@ -18,15 +19,20 @@ void main() {
         ),
       ));
 
-      final title = tester.widget<Text>(find.text('Contrast title'));
-      final body = tester.widget<Text>(find.text('Contrast body'));
-      final surface = brightness == Brightness.dark
-          ? const Color(0xFF141416)
-          : Colors.white;
+      Color renderedColor(String label) {
+        final richText = find.descendant(
+          of: find.text(label),
+          matching: find.byType(RichText),
+        );
+        return tester.widget<RichText>(richText).text.style!.color!;
+      }
 
-      expect(
-          _contrast(title.style!.color!, surface), greaterThanOrEqualTo(4.5));
-      expect(_contrast(body.style!.color!, surface), greaterThanOrEqualTo(4.5));
+      final modalContext = tester.element(find.byType(ConfirmActionModal));
+      final surface = MobileModalStyle.surfaceOf(modalContext);
+      expect(_contrast(renderedColor('Contrast title'), surface),
+          greaterThanOrEqualTo(4.5));
+      expect(_contrast(renderedColor('Contrast body'), surface),
+          greaterThanOrEqualTo(4.5));
     });
   }
 

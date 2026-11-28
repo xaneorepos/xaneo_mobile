@@ -1,4 +1,5 @@
-import '../config/app_config.dart';
+import 'package:dio/dio.dart';
+
 import '../models/xb_subscription_status.dart';
 import 'api/api_client.dart';
 
@@ -7,45 +8,49 @@ class XbSubscriptionService {
 
   XbSubscriptionService(this._apiClient);
 
-  String get _statusUrl => '${AppConfig.serverOrigin}/api/xb/subscription/status/';
-  String get _checkoutUrl => '${AppConfig.serverOrigin}/api/xb/subscription/checkout/';
-  String get _stopUrl => '${AppConfig.serverOrigin}/api/xb/subscription/stop/';
-
-  Future<XbSubscriptionStatus?> getStatus() async {
+  Future<XbSubscriptionStatus?> getStatus({String? orderId}) async {
     try {
-      final res = await _apiClient.get(_statusUrl);
-      if (res.data is Map<String, dynamic>) {
-        return XbSubscriptionStatus.fromJson(res.data as Map<String, dynamic>);
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  Future<String?> checkout(String plan) async {
-    final res = await _apiClient.post(
-      _checkoutUrl,
-      data: {'plan': plan},
-    );
-    if (res.data is Map<String, dynamic>) {
-      final map = res.data as Map<String, dynamic>;
-      final payUrl = map['pay_url']?.toString();
-      if (payUrl != null && payUrl.isNotEmpty) {
-        return payUrl;
-      }
-    }
-    return null;
-  }
-
-  Future<bool> stopAutoRenewal() async {
-    try {
-      final res = await _apiClient.post(
-        _stopUrl,
-        data: {},
+      final response = await _apiClient.get(
+        '/xb/subscription/status/',
+        queryParameters: {if (orderId != null) 'order_id': orderId},
       );
-      if (res.data is Map<String, dynamic>) {
-        return (res.data as Map<String, dynamic>)['ok'] == true;
-      }
-    } catch (_) {}
-    return false;
+      return response.data is Map<String, dynamic>
+          ? XbSubscriptionStatus.fromJson(response.data as Map<String, dynamic>)
+          : null;
+    } on DioException {
+      return null;
+    }
+  }
+
+  Future<XbCheckout> checkout(String plan, {String? receiptEmail}) async {
+    try {
+      final response = await _apiClient.post(
+        '/xb/subscription/checkout/',
+        data: {
+          'plan': plan,
+          if (receiptEmail != null) 'receipt_email': receiptEmail
+        },
+      );
+      return XbCheckout.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (error) {
+      final data = error.response?.data;
+      throw XbCheckoutException(data is Map
+          ? data['error']?.toString() ?? 'checkout_unavailable'
+          : 'checkout_unavailable');
+    }
+  }
+
+  Future<String?> getVerifiedReceiptEmail() async {
+    try {
+      final response = await _apiClient.get('/user/profile/');
+      final profile = response.data;
+      if (profile is! Map || profile['email_verified'] != true) return null;
+      final email = profile['email'];
+      if (email is! String) return null;
+      final address = email.trim();
+      return address.isEmpty ? null : address;
+    } on DioException {
+      return null;
+    }
   }
 }

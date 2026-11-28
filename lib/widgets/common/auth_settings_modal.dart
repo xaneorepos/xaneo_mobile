@@ -7,6 +7,7 @@ import '../../config/app_config.dart';
 import '../../providers/locale_provider.dart';
 import '../../styles/app_styles.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 import 'mobile_language_modal.dart';
 
 /// Настройки, которые действительно доступны до авторизации.
@@ -40,26 +41,12 @@ class _AuthSettingsModalState extends BaseCustomModalState<AuthSettingsModal> {
       shrinkWrap: true,
       physics: const BouncingScrollPhysics(),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                l10n?.nastroyki_c919 ?? 'Settings',
-                style: AppStyles.titleLarge,
-              ),
-            ),
-            IconButton(
-              tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-              onPressed: () => Navigator.of(context).pop(),
-              icon: Icon(
-                Icons.close_rounded,
-                color: context.xaneoTextMuted,
-              ),
-            ),
-          ],
+        MobileModalHeader(
+          title: Text(l10n?.nastroyki_c919 ?? 'Settings'),
+          trailing: const MobileModalCloseButton(),
         ),
         const SizedBox(height: 12),
-        const Divider(color: Color(0x1AFFFFFF), height: 1),
+        const Divider(height: 1),
         const SizedBox(height: 12),
         Consumer<LocaleProvider>(
           builder: (context, localeProvider, _) {

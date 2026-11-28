@@ -5,7 +5,7 @@ import '../providers/appearance_provider.dart';
 extension XaneoThemeColors on BuildContext {
   bool get isDarkTheme => Theme.of(this).brightness == Brightness.dark;
   AppearanceProvider? get _appearance => read<AppearanceProvider?>();
-  bool get _hasXnx => _appearance?.xnxTheme != null;
+  bool get _hasXnx => _appearance?.interfaceXnxTheme != null;
 
   Color get xaneoSurface => _hasXnx
       ? Theme.of(this).cardColor
@@ -36,7 +36,7 @@ extension XaneoThemeColors on BuildContext {
       _appearance?.xnxColor('btn-primary-text', dark: isDarkTheme) ??
       Theme.of(this).colorScheme.onPrimary;
   double xaneoRadius(double fallback) =>
-      _appearance?.xnxTheme?.radius.toDouble() ?? fallback;
+      _appearance?.interfaceXnxTheme?.radius.toDouble() ?? fallback;
   Color xaneoOverlay(double opacity) => (_hasXnx
           ? Theme.of(this).colorScheme.onSurface
           : (isDarkTheme ? Colors.white : Colors.black))
@@ -66,6 +66,12 @@ class AppStyles {
   static const double fontSizeMedium = 18.0;
   static const double fontSizeNormal = 16.0;
   static const double fontSizeSmall = 14.0;
+
+  static const TextStyle mainScreenTitle = TextStyle(
+    fontSize: 22,
+    fontWeight: FontWeight.bold,
+    letterSpacing: -0.5,
+  );
 
   static const TextStyle titleGiant = TextStyle(
     fontSize: fontSizeGiant,

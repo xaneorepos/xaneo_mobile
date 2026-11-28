@@ -619,8 +619,10 @@ class AuthProvider extends ChangeNotifier {
       _setLoading(false);
       notifyListeners();
       return false;
-    } on ApiError catch (e) {
-      _error = e;
+    } catch (error) {
+      _error = error is ApiError
+          ? error
+          : const ApiError(message: 'Quick login failed');
       _status = previousStatus;
       _user = previousUser;
       _setLoading(false);
@@ -633,6 +635,16 @@ class AuthProvider extends ChangeNotifier {
     final accountKey = _pendingQuickAccountKey;
     if (accountKey == null || _quickLoginChallengeId == null) return false;
     return quickLogin(accountKey: accountKey, tfaCode: code);
+  }
+
+  void cancelQuickLoginTfa() {
+    if (_pendingQuickAccountKey == null) return;
+    _pendingQuickAccountKey = null;
+    _quickLoginChallengeId = null;
+    if (_status == AuthStatus.tfaRequired && _tfaToken == null) {
+      _status = AuthStatus.unauthenticated;
+    }
+    notifyListeners();
   }
 
   Future<void> removeSavedAccount(String accountKey) async {

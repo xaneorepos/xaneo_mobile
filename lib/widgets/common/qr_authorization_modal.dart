@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/app_localizations.dart';
 import '../../styles/app_styles.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 
 class QrAuthorizationConfirmationModal extends BaseCustomModal {
   const QrAuthorizationConfirmationModal({super.key, required this.deviceCode});
@@ -38,16 +39,9 @@ class _QrAuthorizationConfirmationModalState
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _QrModalIcon(icon: Icons.login_rounded),
-        const SizedBox(height: 18),
-        Text(
-          l10n.qrScanTitle,
-          style: TextStyle(
-            color: context.xaneoTextPrimary,
-            fontSize: 21,
-            fontWeight: FontWeight.w700,
-            height: 1.15,
-          ),
+        MobileModalHeader(
+          title: Text(l10n.qrScanTitle),
+          leading: const _QrModalIcon(icon: Icons.login_rounded),
         ),
         const SizedBox(height: 10),
         Text(
@@ -112,23 +106,6 @@ class _QrAuthorizationConfirmationModalState
         ),
         const SizedBox(height: 22),
         FilledButton(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(54),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-            backgroundColor: context.xaneoTextPrimary,
-            foregroundColor: context.xaneoSurface,
-            overlayColor: context.xaneoTextMuted,
-            elevation: 0,
-            shadowColor: Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            textStyle: Theme.of(context).textTheme.labelLarge!.copyWith(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.1,
-            ),
-          ),
           onPressed: () => Navigator.of(context).pop(true),
           child: Text(
             l10n.qrScanConfirmButton,
@@ -136,20 +113,7 @@ class _QrAuthorizationConfirmationModalState
           ),
         ),
         const SizedBox(height: 4),
-        OutlinedButton(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size.fromHeight(54),
-            foregroundColor: context.xaneoTextMuted,
-            overlayColor: context.xaneoOverlay(0.06),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            side: BorderSide(color: context.xaneoDivider),
-            textStyle: Theme.of(context).textTheme.labelLarge!.copyWith(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
+        TextButton(
           onPressed: () => Navigator.of(context).pop(false),
           child: Text(l10n.cancel),
         ),
@@ -186,16 +150,9 @@ class _QrAuthorizationSuccessModalState
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _QrModalIcon(icon: Icons.check_rounded),
-        const SizedBox(height: 18),
-        Text(
-          l10n.qrScanSuccessTitle,
-          style: TextStyle(
-            color: context.xaneoTextPrimary,
-            fontSize: 21,
-            fontWeight: FontWeight.w700,
-            height: 1.15,
-          ),
+        MobileModalHeader(
+          title: Text(l10n.qrScanSuccessTitle),
+          leading: const _QrModalIcon(icon: Icons.check_rounded),
         ),
         const SizedBox(height: 10),
         Text(
@@ -208,10 +165,6 @@ class _QrAuthorizationSuccessModalState
         ),
         const SizedBox(height: 22),
         FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: context.xaneoTextPrimary,
-            foregroundColor: Theme.of(context).scaffoldBackgroundColor,
-          ),
           onPressed: () => Navigator.of(context).pop(),
           child: Text(l10n.qrScanDoneButton),
         ),

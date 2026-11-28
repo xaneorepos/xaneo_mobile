@@ -3,6 +3,7 @@ import 'package:xaneo/l10n/app_localizations.dart';
 import '../../styles/app_styles.dart';
 
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 
 /// Простое модальное окно "да/нет" (например, подтверждение перехода по
 /// внешней ссылке из inline-кнопки бота). Возвращает true/false, либо
@@ -13,17 +14,20 @@ class ConfirmActionModal extends BaseCustomModal {
     required this.title,
     required this.message,
     required this.confirmLabel,
+    this.destructive = false,
   });
 
   final String title;
   final String message;
   final String confirmLabel;
+  final bool destructive;
 
   static Future<bool> confirm({
     required BuildContext context,
     required String title,
     required String message,
     required String confirmLabel,
+    bool destructive = false,
   }) async {
     final result = await BaseCustomModal.show<bool>(
       context: context,
@@ -31,6 +35,7 @@ class ConfirmActionModal extends BaseCustomModal {
         title: title,
         message: message,
         confirmLabel: confirmLabel,
+        destructive: destructive,
       ),
     );
     return result ?? false;
@@ -53,31 +58,34 @@ class _ConfirmActionModalState
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          widget.title,
-          style: TextStyle(
-            color: context.xaneoTextPrimary,
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 10),
+        MobileModalHeader(title: Text(widget.title)),
+        const SizedBox(height: 12),
         Text(
           widget.message,
-          style: TextStyle(color: context.xaneoTextSecondary, fontSize: 14),
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: context.xaneoTextSecondary,
+                height: 1.4,
+              ),
         ),
         const SizedBox(height: 20),
         Row(
           children: [
             Expanded(
-              child: OutlinedButton(
+              child: TextButton(
                 onPressed: () => Navigator.of(context).pop(false),
-                child: Text(l10n?.cancel ?? 'Отмена'),
+                child: Text(l10n?.cancel ??
+                    MaterialLocalizations.of(context).cancelButtonLabel),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: FilledButton(
+                style: widget.destructive
+                    ? FilledButton.styleFrom(
+                        backgroundColor: MobileModalStyle.destructiveColor,
+                        foregroundColor: Colors.white,
+                      )
+                    : null,
                 onPressed: () => Navigator.of(context).pop(true),
                 child: Text(widget.confirmLabel),
               ),

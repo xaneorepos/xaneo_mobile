@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:path_provider/path_provider.dart';
 import '../../styles/app_styles.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
+import 'custom_toast.dart';
 
 class AvatarCropper extends StatefulWidget {
   final File? imageFile;
@@ -362,12 +363,10 @@ class _AvatarCropperState extends State<AvatarCropper> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                '${AppLocalizations.of(context)?.oshibkaSohraneniya_0387 ?? 'Save error'}: $e'),
-            backgroundColor: Colors.red,
-          ),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.oshibkaSohraneniya_0387 ?? 'Save error'}: $e',
+          type: ToastType.error,
         );
         setState(() {
           _isSaving = false;

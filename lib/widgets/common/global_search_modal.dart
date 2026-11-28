@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 import 'avatar_widget.dart';
 import 'premium_page_route.dart';
 import '../../models/chat/chat_model.dart';
@@ -10,19 +11,24 @@ import '../../screens/chat/chat_screen.dart';
 import '../../services/chat/chat_local_repository.dart';
 import '../../services/chat/chat_service.dart';
 import '../../styles/app_styles.dart';
+import '../xb_display_name.dart';
+import '../../services/api/api_client.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
+import 'package:provider/provider.dart';
 
 /// Модалка глобального поиска
 class GlobalSearchModal extends BaseCustomModal {
   final ChatService chatService;
   final LocalChatRepository localChatRepo;
   final AuthProvider authProvider;
+  final bool Function(ChatModel)? onOpenChat;
 
   const GlobalSearchModal({
     super.key,
     required this.chatService,
     required this.localChatRepo,
     required this.authProvider,
+    this.onOpenChat,
   });
 
   static void show({
@@ -30,16 +36,15 @@ class GlobalSearchModal extends BaseCustomModal {
     required ChatService chatService,
     required LocalChatRepository localChatRepo,
     required AuthProvider authProvider,
+    bool Function(ChatModel)? onOpenChat,
   }) {
-    showModalBottomSheet(
+    BaseCustomModal.show<void>(
       context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      barrierColor: Colors.black54,
-      builder: (context) => GlobalSearchModal(
+      child: GlobalSearchModal(
         chatService: chatService,
         localChatRepo: localChatRepo,
         authProvider: authProvider,
+        onOpenChat: onOpenChat,
       ),
     );
   }
@@ -229,6 +234,7 @@ class _GlobalSearchModalState extends BaseCustomModalState<GlobalSearchModal> {
           final customName = item['custom_name']?.toString() ?? '';
 
           final otherUser = {
+            'name_emojis': item['name_emojis'],
             'id': targetId,
             'username': username,
             'first_name': firstName,
@@ -284,32 +290,34 @@ class _GlobalSearchModalState extends BaseCustomModalState<GlobalSearchModal> {
 
     if (serverChatId.isEmpty || chatModel == null) return;
 
-    // Скрываем модалку перед переходом
-    if (context.mounted) {
-      Navigator.of(context).pop();
-    }
-
     // Проверяем, существует ли чат локально
     final existingChat =
         await widget.localChatRepo.getChatByServerId(serverChatId);
     final ChatModel finalChat = existingChat ?? chatModel;
 
-    // Переходим в чат
-    if (context.mounted) {
-      Navigator.of(context).push(
-        PremiumPageRoute(
-          page: ChatScreen(chat: finalChat),
-          transitionType: PremiumTransitionType.chatReveal,
-          settings: RouteSettings(name: 'chat_$serverChatId'),
-        ),
-      );
-    }
+    if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final navigator = Navigator.of(context);
+    final openChat = widget.onOpenChat;
+    navigator.pop();
+    if (openChat?.call(finalChat) == true) return;
+    navigator.push(
+      PremiumPageRoute(
+        page: ChatScreen(chat: finalChat),
+        transitionType: PremiumTransitionType.chatReveal,
+        settings: RouteSettings(name: 'chat_$serverChatId'),
+      ),
+    );
   }
 
   @override
   Widget buildContent(BuildContext context, ScrollController scrollController) {
     return Column(
       children: [
+        MobileModalHeader(
+          title: Text(AppLocalizations.of(context)?.poisk_bfc9 ?? 'Search'),
+          trailing: const MobileModalCloseButton(),
+        ),
+        const SizedBox(height: 8),
         // Поле ввода поиска
         SizedBox(
           height: 44,
@@ -325,8 +333,6 @@ class _GlobalSearchModalState extends BaseCustomModalState<GlobalSearchModal> {
             onChanged: _onSearchChanged,
             decoration: InputDecoration(
               isDense: true,
-              filled: true,
-              fillColor: context.xaneoOverlay(0.05),
               prefixIcon: Padding(
                 padding: const EdgeInsets.only(left: 16, right: 12),
                 child: Icon(
@@ -372,25 +378,6 @@ class _GlobalSearchModalState extends BaseCustomModalState<GlobalSearchModal> {
               hintText:
                   (AppLocalizations.of(context)?.poiskLyudeyBotovGrupp_e84e ??
                       'Fallback'),
-              hintStyle: AppStyles.bodyMuted.copyWith(
-                color: context.xaneoTextMuted,
-                fontSize: 14,
-                height: 1.0,
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(
-                  color: context.xaneoDivider,
-                  width: 1.5,
-                ),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(
-                  color: context.xaneoOverlay(0.15),
-                  width: 1.5,
-                ),
-              ),
             ),
           ),
         ),
@@ -595,8 +582,10 @@ class _GlobalSearchModalState extends BaseCustomModalState<GlobalSearchModal> {
         username: displayName,
         icon: type == 'favorites' ? FontAwesomeIcons.star : null,
       ),
-      title: Text(
+      title: XbDisplayName(
         displayName,
+        dio: context.read<ApiClient?>()?.dio,
+        person: type == 'user' ? item : null,
         style: AppStyles.bodyMedium.copyWith(
           color: context.xaneoTextPrimary,
           fontWeight: FontWeight.w600,

@@ -1,7 +1,9 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:xaneo/l10n/app_localizations.dart';
 import 'package:xaneo/models/xnx_theme.dart';
 import 'package:xaneo/providers/appearance_provider.dart';
 import 'package:xaneo/screens/webrtc/active_call_screen.dart';
@@ -13,12 +15,15 @@ import 'package:xaneo/widgets/common/chat_action_sheet.dart';
 import 'package:xaneo/widgets/common/create_poll_todo_modals.dart';
 import 'package:xaneo/widgets/common/liquid_glass_nav_bar.dart';
 import 'package:xaneo/widgets/common/themed_cupertino_date_picker.dart';
+import 'package:xaneo/widgets/xb_todos.dart';
 
 class _Appearance extends ChangeNotifier implements AppearanceProvider {
   _Appearance(this.xnxTheme);
 
   @override
   final XnxTheme xnxTheme;
+  @override
+  XnxTheme get interfaceXnxTheme => xnxTheme;
   @override
   bool get animationsEnabled => false;
   @override
@@ -84,6 +89,8 @@ void main() {
             ChangeNotifierProvider<CallManager>.value(value: calls),
           ],
           child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
             theme: override ?? theme,
             builder: (context, child) => MediaQuery(
               data: MediaQuery.of(context).copyWith(disableAnimations: true),
@@ -144,23 +151,59 @@ void main() {
             subtitle: 'Audio',
             onSelected: () {}),
       ])));
-      expect(tester.widget<Text>(find.text('Call')).style!.color,
-          xnx.color('text', dark));
-      expect(tester.widget<Text>(find.text('Audio')).style!.color,
-          const Color(0xFF765432));
+      Color renderedColor(String label) {
+        final richText = find.descendant(
+          of: find.text(label),
+          matching: find.byType(RichText),
+        );
+        return tester.widget<RichText>(richText).text.style!.color!;
+      }
+
+      expect(renderedColor('Call'), xnx.color('text', dark));
+      expect(renderedColor('Audio'), const Color(0xFF765432));
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('poll checkbox preserves font and colors in $brightness',
+    testWidgets('poll and to-do forms follow the XNX theme in $brightness',
         (tester) async {
-      await tester.pumpWidget(app(CreatePollModal(onCreate: (_, __, ___) {})));
-      final context = tester.element(find.byType(CheckboxListTile));
+      final dio = Dio();
+      addTearDown(dio.close);
+      await tester.pumpWidget(app(Builder(
+        builder: (context) => Column(
+          children: [
+            TextButton(
+              onPressed: () => CreatePollModal.show(context),
+              child: const Text('Open poll'),
+            ),
+            TextButton(
+              onPressed: () => showXbTodoComposer(
+                context,
+                dio,
+                'chat',
+                supportsAssignment: false,
+              ),
+              child: const Text('Open to-do'),
+            ),
+          ],
+        ),
+      )));
+      await tester.tap(find.text('Open poll'));
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(SwitchListTile).first);
       expect(Theme.of(context).textTheme.bodyMedium!.fontFamily, 'Onest');
       expect(Theme.of(context).colorScheme.primary, xnx.color('accent', dark));
-      await tester.pumpWidget(app(CreateTodoModal(onCreate: (_, __) {})));
-      for (final input
-          in tester.widgetList<TextField>(find.byType(TextField))) {
-        final border = input.decoration!.enabledBorder! as OutlineInputBorder;
+      Navigator.of(context).pop();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open to-do'));
+      await tester.pumpAndSettle();
+      final fields = find.byType(TextField);
+      expect(fields, findsNWidgets(2));
+      for (final element in fields.evaluate()) {
+        final input = element.widget as TextField;
+        final decoration = input.decoration!
+            .applyDefaults(Theme.of(element).inputDecorationTheme);
+        final border = decoration.enabledBorder! as OutlineInputBorder;
         expect(border.borderRadius, BorderRadius.circular(22));
       }
       expect(tester.takeException(), isNull);

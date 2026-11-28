@@ -4,6 +4,7 @@ class UserModel {
   final String username;
   final String email;
   final String? firstName;
+  final List<String> nameEmojis;
   final String? avatar;
   final String? avatarGradient;
   final String? bio;
@@ -19,6 +20,7 @@ class UserModel {
     required this.username,
     required this.email,
     this.firstName,
+    this.nameEmojis = const [],
     this.avatar,
     this.avatarGradient,
     this.bio,
@@ -40,6 +42,9 @@ class UserModel {
       username: json['username'] as String,
       email: json['email'] as String,
       firstName: (fName != null && fName.isNotEmpty) ? fName : null,
+      nameEmojis: json['name_emojis'] is List
+          ? (json['name_emojis'] as List).whereType<String>().take(1).toList()
+          : const [],
       avatar: json['avatar'] as String?,
       avatarGradient: json['avatar_gradient'] as String?,
       bio: json['bio'] as String?,
@@ -76,6 +81,9 @@ class UserModel {
       username: json['username'] as String,
       email: json['email'] as String,
       firstName: (fName != null && fName.isNotEmpty) ? fName : null,
+      nameEmojis: json['name_emojis'] is List
+          ? (json['name_emojis'] as List).whereType<String>().take(1).toList()
+          : const [],
       emailVerified: json['is_verified'] as bool? ?? false,
       tfaEnabled: json['tfa_enabled'] as bool? ?? false,
       createdAt: json['date_joined'] != null
@@ -93,6 +101,7 @@ class UserModel {
       'username': username,
       'email': email,
       'first_name': firstName,
+      'name_emojis': nameEmojis,
       'avatar': avatar,
       'avatar_gradient': avatarGradient,
       'bio': bio,
@@ -111,6 +120,7 @@ class UserModel {
     String? username,
     String? email,
     String? firstName,
+    List<String>? nameEmojis,
     String? avatar,
     String? avatarGradient,
     String? bio,
@@ -126,6 +136,7 @@ class UserModel {
       username: username ?? this.username,
       email: email ?? this.email,
       firstName: firstName ?? this.firstName,
+      nameEmojis: nameEmojis ?? this.nameEmojis,
       avatar: avatar ?? this.avatar,
       avatarGradient: avatarGradient ?? this.avatarGradient,
       bio: bio ?? this.bio,

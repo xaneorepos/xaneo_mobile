@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/app_localizations.dart';
 import '../../styles/app_styles.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 
 /// Модальное окно отказа в авторизации
 ///
@@ -41,19 +42,9 @@ class _AuthRejectedModalState extends BaseCustomModalState<AuthRejectedModal> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: _RejectedIcon(),
-        ),
-        const SizedBox(height: 18),
-        Text(
-          l10n?.authRejectedTitle ?? 'Login Rejected',
-          style: TextStyle(
-            color: context.xaneoTextPrimary,
-            fontSize: 21,
-            fontWeight: FontWeight.w700,
-            height: 1.15,
-          ),
+        MobileModalHeader(
+          title: Text(l10n?.authRejectedTitle ?? 'Login Rejected'),
+          leading: const _RejectedIcon(),
         ),
         const SizedBox(height: 10),
         Text(
@@ -63,30 +54,14 @@ class _AuthRejectedModalState extends BaseCustomModalState<AuthRejectedModal> {
           style: TextStyle(color: muted, fontSize: 14, height: 1.45),
         ),
         const SizedBox(height: 24),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(54),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-            backgroundColor: context.xaneoTextPrimary,
-            foregroundColor: context.xaneoSurface,
-            overlayColor: context.xaneoTextMuted,
-            elevation: 0,
-            shadowColor: Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            textStyle: Theme.of(context).textTheme.labelLarge!.copyWith(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.1,
-            ),
-          ),
+        MobileModalFooter(
+            child: FilledButton(
           onPressed: () => Navigator.of(context).pop(),
           child: Text(
             l10n?.authRejectedButton ?? 'Got it',
             textAlign: TextAlign.center,
           ),
-        ),
+        )),
         const SizedBox(height: 8),
       ],
     );

@@ -15,12 +15,17 @@ import '../../models/auth/auth_response.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/common/themed_cupertino_date_picker.dart';
 import '../../styles/app_styles.dart';
+import '../../widgets/common/base_custom_modal.dart';
+import '../../widgets/common/mobile_modal_style.dart';
 import '../../widgets/common/auth_settings_modal.dart';
 import '../../widgets/common/auth_theme_toggle_button.dart';
 import '../../widgets/common/avatar_cropper.dart';
 import '../../widgets/common/six_digit_code_input.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 import '../../l10n/phone_auth_localizations.dart';
+import '../../widgets/common/custom_toast.dart';
+
+import 'auth_screen_layout.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -332,47 +337,66 @@ class _RegisterScreenState extends State<RegisterScreen>
     var failures = 0;
 
     Future<void> poll() async {
-      if (!mounted || _currentStep != 4 || _isPhoneVerified ||
-          !identical(verification, _phoneVerificationData) || generation != _inboundPollingGeneration) {
+      if (!mounted ||
+          _currentStep != 4 ||
+          _isPhoneVerified ||
+          !identical(verification, _phoneVerificationData) ||
+          generation != _inboundPollingGeneration) {
         return;
       }
       if (DateTime.now().isAfter(deadline)) {
-        setState(() => _phoneError = 'Время ожидания истекло. Запросите звонок повторно.');
+        setState(() =>
+            _phoneError = 'Время ожидания истекло. Запросите звонок повторно.');
         return;
       }
       var delay = const Duration(seconds: 3);
       try {
-        final statusRes = await context.read<AuthProvider>().checkInboundPhoneStatus(
-          uid: verification?.uid,
-          phone: _phoneController.text.trim(),
-        );
-        if (!mounted || _currentStep != 4 ||
-            !identical(verification, _phoneVerificationData) || generation != _inboundPollingGeneration) {
+        final statusRes =
+            await context.read<AuthProvider>().checkInboundPhoneStatus(
+                  uid: verification?.uid,
+                  phone: _phoneController.text.trim(),
+                );
+        if (!mounted ||
+            _currentStep != 4 ||
+            !identical(verification, _phoneVerificationData) ||
+            generation != _inboundPollingGeneration) {
           return;
         }
         failures = 0;
         if (statusRes.verified) {
-          setState(() { _isPhoneVerified = true; _phoneError = null; });
+          setState(() {
+            _isPhoneVerified = true;
+            _phoneError = null;
+          });
           HapticFeedback.mediumImpact();
           await Future.delayed(const Duration(milliseconds: 900));
-          if (mounted && _currentStep == 4 && identical(verification, _phoneVerificationData) && generation == _inboundPollingGeneration) {
+          if (mounted &&
+              _currentStep == 4 &&
+              identical(verification, _phoneVerificationData) &&
+              generation == _inboundPollingGeneration) {
             _goToNextStepInternal();
           }
           return;
         }
         if (statusRes.expired || !statusRes.success) {
-          setState(() => _phoneError = statusRes.message ?? 'Запросите звонок повторно.');
+          setState(() =>
+              _phoneError = statusRes.message ?? 'Запросите звонок повторно.');
           return;
         }
         setState(() => _phoneError = null);
       } catch (e) {
-        if (!mounted || _currentStep != 4 ||
-            !identical(verification, _phoneVerificationData) || generation != _inboundPollingGeneration) {
+        if (!mounted ||
+            _currentStep != 4 ||
+            !identical(verification, _phoneVerificationData) ||
+            generation != _inboundPollingGeneration) {
           return;
         }
-        setState(() => _phoneError = e is ApiError ? e.message : 'Не удалось проверить звонок.');
-        if (e is ApiError && e.statusCode != null &&
-            e.statusCode! < 500 && e.statusCode != 429) {
+        setState(() => _phoneError =
+            e is ApiError ? e.message : 'Не удалось проверить звонок.');
+        if (e is ApiError &&
+            e.statusCode != null &&
+            e.statusCode! < 500 &&
+            e.statusCode != 429) {
           return;
         }
         failures++;
@@ -381,11 +405,15 @@ class _RegisterScreenState extends State<RegisterScreen>
             ? (e.retryAfter ?? const Duration(seconds: 60))
             : Duration(seconds: failures * 5);
       }
-      if (mounted && _currentStep == 4 && !_isPhoneVerified &&
-          identical(verification, _phoneVerificationData) && generation == _inboundPollingGeneration) {
+      if (mounted &&
+          _currentStep == 4 &&
+          !_isPhoneVerified &&
+          identical(verification, _phoneVerificationData) &&
+          generation == _inboundPollingGeneration) {
         _inboundPollTimer = Timer(delay, poll);
       }
     }
+
     _inboundPollTimer = Timer(const Duration(seconds: 3), poll);
   }
 
@@ -405,7 +433,8 @@ class _RegisterScreenState extends State<RegisterScreen>
     } catch (e) {
       debugPrint('[RegisterScreen] Failed to launch dialer: $e');
       if (mounted) {
-        setState(() => _phoneError = 'Не удалось открыть звонок. Наберите указанный номер вручную.');
+        setState(() => _phoneError =
+            'Не удалось открыть звонок. Наберите указанный номер вручную.');
       }
     }
   }
@@ -671,14 +700,10 @@ class _RegisterScreenState extends State<RegisterScreen>
     if (success) {
       Navigator.of(context).popUntil((route) => route.isFirst);
     } else if (auth.error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(auth.error!.message,
-              style: AppStyles.bodyMedium
-                  .copyWith(color: context.xaneoTextPrimary)),
-          backgroundColor: AppStyles.errorColor,
-          behavior: SnackBarBehavior.floating,
-        ),
+      CustomToast.show(
+        context,
+        auth.error!.message,
+        type: ToastType.error,
       );
     }
   }
@@ -732,20 +757,14 @@ class _RegisterScreenState extends State<RegisterScreen>
 
     if (!permissionStatus.isGranted) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text((AppLocalizations.of(context)
-                    ?.neobhodimoRazreshenieNaDostupK_5f5c ??
-                'Fallback')),
-            backgroundColor: AppStyles.errorColor,
-            behavior: SnackBarBehavior.floating,
-            action: SnackBarAction(
-              label:
-                  (AppLocalizations.of(context)?.nastroyki_c919 ?? 'Fallback'),
-              textColor: Colors.white,
-              onPressed: () => openAppSettings(),
-            ),
-          ),
+        CustomToast.show(
+          context,
+          (AppLocalizations.of(context)?.neobhodimoRazreshenieNaDostupK_5f5c ??
+              'Fallback'),
+          type: ToastType.warning,
+          actionLabel:
+              (AppLocalizations.of(context)?.nastroyki_c919 ?? 'Fallback'),
+          onAction: () => openAppSettings(),
         );
       }
       return;
@@ -770,128 +789,73 @@ class _RegisterScreenState extends State<RegisterScreen>
     }
   }
 
-  void _showEmailInfoModal() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (context) => Container(
-        decoration: BoxDecoration(
-          color: context.xaneoSurface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+  Future<void> _showEmailInfoModal() async {
+    final link = TapGestureRecognizer()
+      ..onTap = () => launchUrl(
+            Uri.parse(
+                'https://github.com/disposable-email-domains/disposable-email-domains'),
+            mode: LaunchMode.externalApplication,
+          );
+    try {
+      await _showRegistrationInfo(
+        title: (l10n) => l10n?.oVyboreEmail_2609 ?? 'Email address',
+        body: (l10n) => Text.rich(
+          TextSpan(children: [
+            TextSpan(
+              text: l10n?.podderzhivayutsyaVseDomenyElektronnoyPochty_a4e0 ??
+                  'We support email providers except ',
+            ),
+            TextSpan(
+              text: l10n?.zapreschennyh_1f49 ?? 'blocked domains',
+              style: const TextStyle(decoration: TextDecoration.underline),
+              recognizer: link,
+            ),
+          ]),
         ),
-        padding: const EdgeInsets.all(24),
-        child: SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: context.xaneoDivider,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 32),
-              Text(
-                  (AppLocalizations.of(context)?.oVyboreEmail_2609 ??
-                      'Fallback'),
-                  style: AppStyles.titleLarge
-                      .copyWith(color: context.xaneoTextPrimary)),
-              const SizedBox(height: 24),
+      );
+    } finally {
+      link.dispose();
+    }
+  }
 
-              // Simple text with clickable link
-              RichText(
-                text: TextSpan(
-                  style: AppStyles.bodyMedium.copyWith(
-                    fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
-                    color: context.xaneoTextSecondary,
-                  ),
-                  children: [
-                    TextSpan(
-                        text: (AppLocalizations.of(context)
-                                ?.podderzhivayutsyaVseDomenyElektronnoyPochty_a4e0 ??
-                            'Fallback')),
-                    TextSpan(
-                      text: (AppLocalizations.of(context)?.zapreschennyh_1f49 ??
-                          'Fallback'),
-                      style: const TextStyle(
-                        color: Colors.blue,
-                        decoration: TextDecoration.underline,
+  Future<void> _showPasswordInfoModal() => _showRegistrationInfo(
+        title: (l10n) =>
+            l10n?.obIspolzovaniiParolya_9739 ?? 'About your password',
+        body: (l10n) => Text(
+          l10n?.parolTolkoDlyaAvariynogoVhoda_b142 ??
+              'Your password is only used for fallback sign-in.',
+        ),
+      );
+
+  Future<void> _showRegistrationInfo({
+    required String Function(AppLocalizations?) title,
+    required Widget Function(AppLocalizations?) body,
+  }) =>
+      BaseCustomModal.showContent<void>(
+        context: context,
+        builder: (context) {
+          final l10n = AppLocalizations.of(context);
+          return SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                MobileModalHeader(
+                  title: Text(title(l10n)),
+                  trailing: const MobileModalCloseButton(),
+                ),
+                const SizedBox(height: 12),
+                DefaultTextStyle.merge(
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: context.xaneoTextSecondary,
+                        height: 1.4,
                       ),
-                      recognizer: TapGestureRecognizer()
-                        ..onTap = () async {
-                          final uri = Uri.parse(
-                              'https://github.com/disposable-email-domains/disposable-email-domains');
-                          if (await canLaunchUrl(uri)) {
-                            await launchUrl(uri,
-                                mode: LaunchMode.externalApplication);
-                          }
-                        },
-                    ),
-                  ],
+                  child: body(l10n),
                 ),
-              ),
-
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showPasswordInfoModal() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (context) => Container(
-        decoration: BoxDecoration(
-          color: context.xaneoSurface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        padding: const EdgeInsets.all(24),
-        child: SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: context.xaneoDivider,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 32),
-              Text(
-                  (AppLocalizations.of(context)?.obIspolzovaniiParolya_9739 ??
-                      'Fallback'),
-                  style: AppStyles.titleLarge
-                      .copyWith(color: context.xaneoTextPrimary)),
-              const SizedBox(height: 24),
-              Text(
-                (AppLocalizations.of(context)
-                        ?.parolTolkoDlyaAvariynogoVhoda_b142 ??
-                    'Fallback'),
-                style: AppStyles.bodyMedium
-                    .copyWith(color: context.xaneoTextSecondary),
-              ),
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+              ],
+            ),
+          );
+        },
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -916,91 +880,80 @@ class _RegisterScreenState extends State<RegisterScreen>
           ),
         ],
       ),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 10),
-              Center(
-                child: Image.asset(
-                  'assets/images/logo.png',
-                  height: 48,
-                  width: 48,
-                  color: context.xaneoTextPrimary,
-                  colorBlendMode: BlendMode.srcIn,
-                  errorBuilder: (context, error, stackTrace) => Center(
-                      child: FaIcon(FontAwesomeIcons.comments,
-                          color: context.xaneoTextPrimary, size: 40)),
-                ),
-              ),
-              const Spacer(flex: 1),
-              AnimatedSwitcher(
-                duration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : AppStyles.animationMedium,
-                switchInCurve: AppStyles.curveEaseOut,
-                switchOutCurve: AppStyles.curveEaseIn,
-                transitionBuilder: (Widget child, Animation<double> animation) {
-                  return FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0.0, 0.05),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  );
-                },
-                child: _buildCurrentStep(key: ValueKey('step$_currentStep')),
-              ),
-              const SizedBox(height: 32),
-              _buildProgressIndicator(),
-              const Spacer(flex: 2),
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: ElevatedButton(
-                  onPressed:
-                      isLoading || !_isStepValid() ? null : _goToNextStep,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: context.xaneoTextPrimary,
-                    disabledBackgroundColor: context.xaneoOverlay(0.24),
-                    foregroundColor: Theme.of(context).scaffoldBackgroundColor,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16)),
-                    elevation: 0,
-                  ),
-                  child: isLoading ||
-                          _isCheckingUsername ||
-                          _isCheckingEmail ||
-                          _isSendingCode ||
-                          _isVerifyingCode ||
-                          _isSendingPhoneVerification ||
-                          _isCheckingPhoneStatus
-                      ? SizedBox(
-                          height: 24,
-                          width: 24,
-                          child: CircularProgressIndicator(
-                              color: Theme.of(context).scaffoldBackgroundColor,
-                              strokeWidth: 2))
-                      : Text(
-                          _currentStep < 10
-                              ? (AppLocalizations.of(context)?.dalee_c453 ??
-                                  'Далее')
-                              : (AppLocalizations.of(context)
-                                      ?.sozdatAkkaunt_19ed ??
-                                  'Создать аккаунт'),
-                          style: AppStyles.buttonText.copyWith(
-                            color: Theme.of(context).scaffoldBackgroundColor,
-                          )),
-                ),
-              ),
-              const SizedBox(height: 32),
+      body: AuthScreenLayout(
+        formBuilder: (tablet, showBrand) => Column(
+          mainAxisSize: tablet ? MainAxisSize.min : MainAxisSize.max,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (showBrand) ...[
+              if (!tablet) const SizedBox(height: 10),
+              const Center(child: AuthBrandMark(size: 48)),
+              if (tablet) const SizedBox(height: 24),
             ],
-          ),
+            if (!tablet) const Spacer(),
+            AnimatedSwitcher(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : AppStyles.animationMedium,
+              switchInCurve: AppStyles.curveEaseOut,
+              switchOutCurve: AppStyles.curveEaseIn,
+              transitionBuilder: (Widget child, Animation<double> animation) {
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: const Offset(0.0, 0.05),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                );
+              },
+              child: _buildCurrentStep(key: ValueKey('step$_currentStep')),
+            ),
+            const SizedBox(height: 32),
+            _buildProgressIndicator(),
+            if (tablet) const SizedBox(height: 20) else const Spacer(flex: 2),
+            SizedBox(
+              width: double.infinity,
+              height: 56,
+              child: ElevatedButton(
+                onPressed: isLoading || !_isStepValid() ? null : _goToNextStep,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: context.xaneoTextPrimary,
+                  disabledBackgroundColor: context.xaneoOverlay(0.24),
+                  foregroundColor: Theme.of(context).scaffoldBackgroundColor,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                  elevation: 0,
+                ),
+                child: isLoading ||
+                        _isCheckingUsername ||
+                        _isCheckingEmail ||
+                        _isSendingCode ||
+                        _isVerifyingCode ||
+                        _isSendingPhoneVerification ||
+                        _isCheckingPhoneStatus
+                    ? SizedBox(
+                        height: 24,
+                        width: 24,
+                        child: CircularProgressIndicator(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                            strokeWidth: 2))
+                    : Text(
+                        _currentStep < 10
+                            ? (AppLocalizations.of(context)?.dalee_c453 ??
+                                'Далее')
+                            : (AppLocalizations.of(context)
+                                    ?.sozdatAkkaunt_19ed ??
+                                'Создать аккаунт'),
+                        style: AppStyles.buttonText.copyWith(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                        )),
+              ),
+            ),
+            if (!tablet) const SizedBox(height: 32),
+          ],
         ),
       ),
     );
@@ -1051,7 +1004,8 @@ class _RegisterScreenState extends State<RegisterScreen>
   Widget _buildPhoneStep(Key? key) {
     final phoneLoc = PhoneAuthLocalizations.of(context);
     final hasText = _phoneController.text.trim().isNotEmpty;
-    final isRussian = RegExp(r'^\+7[93458]').hasMatch(_phoneController.text.trim());
+    final isRussian =
+        RegExp(r'^\+7[93458]').hasMatch(_phoneController.text.trim());
 
     Widget? suffix;
     if (_isSendingPhoneVerification) {
@@ -1260,7 +1214,8 @@ class _RegisterScreenState extends State<RegisterScreen>
             ),
           const SizedBox(height: 12),
           TextButton(
-            onPressed: _isSendingPhoneVerification ? null : _sendPhoneVerification,
+            onPressed:
+                _isSendingPhoneVerification ? null : _sendPhoneVerification,
             child: Text(phoneLoc.text('requestCallAgain')),
           ),
           Text(
@@ -1303,7 +1258,11 @@ class _RegisterScreenState extends State<RegisterScreen>
           ),
           const SizedBox(height: 8),
           Text(
-            phoneLoc.text(_phoneVerificationData?.isVoiceCall == true ? 'voiceCallSubtitle' : 'flashCallSubtitle', params: {'phone': phone}),
+            phoneLoc.text(
+                _phoneVerificationData?.isVoiceCall == true
+                    ? 'voiceCallSubtitle'
+                    : 'flashCallSubtitle',
+                params: {'phone': phone}),
             style: AppStyles.bodyMuted.copyWith(color: context.xaneoTextMuted),
             textAlign: TextAlign.center,
           ),
@@ -1830,63 +1789,46 @@ class _RegisterScreenState extends State<RegisterScreen>
     );
   }
 
-  void _showCupertinoDatePicker() {
-    showCupertinoModalPopup(
+  Future<void> _showCupertinoDatePicker() async {
+    var selected = _selectedBirthdate ?? DateTime(2000, 1, 1);
+    final date = await BaseCustomModal.showContent<DateTime>(
       context: context,
-      builder: (sheetContext) => Container(
-        height: 250,
-        decoration: BoxDecoration(
-          color: sheetContext.xaneoSurface,
-          borderRadius: BorderRadius.vertical(
-            top: Radius.circular(sheetContext.xaneoRadius(24)),
+      builder: (context) {
+        final l10n = AppLocalizations.of(context);
+        return SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              MobileModalHeader(
+                title: Text(l10n?.dataRozhdeniya_505e ?? 'Date of birth'),
+                trailing: const MobileModalCloseButton(),
+              ),
+              SizedBox(
+                height: 190,
+                child: ThemedCupertinoDatePicker(
+                  initialDateTime: selected,
+                  minimumDate: DateTime(1900),
+                  maximumDate: DateTime.now(),
+                  onDateTimeChanged: (value) => selected = value,
+                ),
+              ),
+              MobileModalFooter(
+                child: FilledButton(
+                  onPressed: () => Navigator.of(context).pop(selected),
+                  child: Text(l10n?.gotovo_34e1 ?? 'Done'),
+                ),
+              ),
+            ],
           ),
-        ),
-        child: Column(
-          children: [
-            Container(
-              height: 50,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  CupertinoButton(
-                    child: Text(
-                        (AppLocalizations.of(context)?.otmena_987b ?? 'Cancel'),
-                        style: TextStyle(color: sheetContext.xaneoTextMuted)),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                  CupertinoButton(
-                    child: Text(
-                        (AppLocalizations.of(context)?.gotovo_34e1 ?? 'Done'),
-                        style: TextStyle(color: sheetContext.xaneoTextPrimary)),
-                    onPressed: () {
-                      setState(() {
-                        _selectedBirthdate ??= DateTime(2000, 1, 1);
-                        _validateFields();
-                      });
-                      Navigator.of(context).pop();
-                    },
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: ThemedCupertinoDatePicker(
-                initialDateTime: _selectedBirthdate ?? DateTime(2000, 1, 1),
-                minimumDate: DateTime(1900),
-                maximumDate: DateTime.now(),
-                onDateTimeChanged: (val) {
-                  setState(() {
-                    _selectedBirthdate = val;
-                    _validateFields();
-                  });
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
+    if (date == null || !mounted) return;
+    setState(() {
+      _selectedBirthdate = date;
+      _validateFields();
+    });
   }
 
   Widget _buildBirthdateStep(Key? key) {

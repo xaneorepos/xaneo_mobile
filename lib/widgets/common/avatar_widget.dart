@@ -1,7 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:provider/provider.dart';
 import '../../config/app_config.dart';
 import '../../services/avatar_cache_service.dart';
 
@@ -108,6 +107,8 @@ class AvatarWidget extends StatelessWidget {
       return SizedBox(width: size, height: size, child: fallback());
     }
 
+    final cache =
+        context.read<AvatarCacheService?>() ?? AvatarCacheService.instance;
     return Container(
       width: size,
       height: size,
@@ -121,22 +122,15 @@ class AvatarWidget extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: ValueListenableBuilder<int>(
-        valueListenable: AvatarCacheService.instance.revision,
-        builder: (context, revision, _) => FutureBuilder<File>(
-          future: AvatarCacheService.instance.fileFor(formattedUrl),
-          builder: (context, snapshot) {
-            final file = snapshot.data;
-            if (file == null) return fallback();
-            return Image.file(
-              file,
-              key: ValueKey('${formattedUrl}_$revision'),
-              width: size,
-              height: size,
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-              errorBuilder: (_, __, ___) => fallback(),
-            );
-          },
+        valueListenable: cache.revision,
+        builder: (context, _, __) => Image(
+          image: cache.imageFor(formattedUrl),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          frameBuilder: (_, image, frame, __) =>
+              frame == null ? fallback() : image,
+          errorBuilder: (_, __, ___) => fallback(),
         ),
       ),
     );

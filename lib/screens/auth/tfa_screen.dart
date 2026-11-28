@@ -6,6 +6,7 @@ import '../../styles/app_styles.dart';
 import 'login_screen.dart';
 import '../main/main_screen.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
+import '../../widgets/common/custom_toast.dart';
 
 /// Экран подтверждения 2FA
 class TfaScreen extends StatefulWidget {
@@ -103,13 +104,10 @@ class _TfaScreenState extends State<TfaScreen>
 
   void _resendCode() {
     // TODO: Вызвать API для повторной отправки кода
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-            (AppLocalizations.of(context)?.kodOtpravlenPovtorno_e109 ??
-                'Fallback')),
-        backgroundColor: context.xaneoTextPrimary,
-      ),
+    CustomToast.show(
+      context,
+      (AppLocalizations.of(context)?.kodOtpravlenPovtorno_e109 ?? 'Fallback'),
+      type: ToastType.success,
     );
   }
 

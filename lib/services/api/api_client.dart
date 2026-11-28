@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../config/app_config.dart';
 import '../../utils/ssl_helper.dart';
+import '../../utils/xb_attachment_limit.dart';
 import '../auth/token_storage.dart';
 import 'dart:io';
 
@@ -97,6 +98,23 @@ class ApiClient {
     Options? options,
     ProgressCallback? onSendProgress,
   }) async {
+    if (data is FormData && path.endsWith('/files/upload/')) {
+      for (final field in data.files) {
+        final size = field.value.length;
+        if (size <= freeAttachmentLimit) continue;
+        await checkLargeAttachment(size, () async {
+          final response = await get('/xb/subscription/status/');
+          final data = response.data;
+          return response.statusCode == 200 && data is Map
+              ? data['max_file_size'] as int?
+              : null;
+        });
+        options = (options ?? Options()).copyWith(
+          sendTimeout: Duration.zero,
+          receiveTimeout: const Duration(minutes: 30),
+        );
+      }
+    }
     return await _dio.post(path,
         data: data, queryParameters: queryParameters, options: options,
         onSendProgress: onSendProgress);

@@ -16,10 +16,23 @@ import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/common/chat_context_menu.dart';
 import 'chat_screen.dart';
 import '../../widgets/common/premium_page_route.dart';
+import '../../widgets/xb_display_name.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
+import '../../widgets/common/custom_toast.dart';
 
 class ArchivedChatsScreen extends StatefulWidget {
-  const ArchivedChatsScreen({super.key});
+  const ArchivedChatsScreen({
+    super.key,
+    this.onOpenChat,
+    this.onBack,
+    this.onChatRemoved,
+    this.selectedChatId,
+  });
+
+  final bool Function(ChatModel)? onOpenChat;
+  final VoidCallback? onBack;
+  final ValueChanged<String>? onChatRemoved;
+  final String? selectedChatId;
 
   @override
   State<ArchivedChatsScreen> createState() => _ArchivedChatsScreenState();
@@ -28,6 +41,7 @@ class ArchivedChatsScreen extends StatefulWidget {
 class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
   late final ChatService _chatService;
   late final LocalChatRepository _localChatRepo;
+  late final Stream<List<ChatModel>> _archivedChats;
   Timer? _relativeTimeTimer;
 
   // Поиск
@@ -42,8 +56,14 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
   void initState() {
     super.initState();
     _localChatRepo = context.read<LocalChatRepository>();
+    _archivedChats = _localChatRepo.watchArchivedChats();
     _chatService = ChatService(apiClient: context.read<ApiClient>());
 
+    if (widget.onBack != null) {
+      _isTransitioning = false;
+      _startRelativeTimeTicker();
+      return;
+    }
     // Defer rendering of complex UI and lists until route transition completes
     Future.delayed(const Duration(milliseconds: 300), () {
       if (mounted) {
@@ -72,44 +92,31 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
   }
 
   Future<void> _unarchiveChat(ChatModel chat) async {
-    // 1. Оптимистичное обновление UI локально
-    await _localChatRepo.updateArchiveStatus(chat.id, false);
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-              '${AppLocalizations.of(context)?.unarchive ?? 'Unarchive'}: "${localizedChatName(context, chat)}"'),
-          duration: Duration(seconds: 2),
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: const Color(0xFF1E1E2E),
-          action: SnackBarAction(
-            label: (AppLocalizations.of(context)?.otmena_987b ?? 'Fallback'),
-            textColor: Colors.white,
-            onPressed: () async {
-              await _localChatRepo.updateArchiveStatus(chat.id, true);
-              await _chatService.archiveChat(chat.id, true);
-            },
-          ),
-        ),
-      );
-    }
-
-    // 2. Отправка на сервер в фоне
-    final success = await _chatService.archiveChat(chat.id, false);
-    if (!success) {
-      // В случае неудачи откатываем локальное изменение
-      await _localChatRepo.updateArchiveStatus(chat.id, true);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text((AppLocalizations.of(context)
-                    ?.neUdalosRazarhivirovatChatNa_b6f6 ??
-                'Fallback')),
-            backgroundColor: AppStyles.errorColor,
-          ),
+    final success = await _localChatRepo.setChatArchived(
+      chat.id,
+      false,
+      sync: (archived) => _chatService.archiveChat(chat.id, archived),
+      onLocalCommit: (undo) {
+        if (!mounted) return;
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.unarchive ?? 'Unarchive'}: "${localizedChatName(context, chat)}"',
+          type: ToastType.success,
+          duration: const Duration(seconds: 2),
+          actionLabel: AppLocalizations.of(context)?.otmena_987b ?? 'Fallback',
+          onAction: () async {
+            if (!await undo() && mounted) _showActionError();
+          },
         );
-      }
+      },
+    );
+    if (!success && mounted) {
+      CustomToast.show(
+        context,
+        AppLocalizations.of(context)?.neUdalosRazarhivirovatChatNa_b6f6 ??
+            'Fallback',
+        type: ToastType.error,
+      );
     }
   }
 
@@ -130,15 +137,13 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
       case ChatContextAction.archive:
         await _unarchiveChat(chat);
       case ChatContextAction.mute:
-        final success = await _chatService.muteChat(chat.id, !chat.isMuted);
-        if (success) {
-          await _localChatRepo.updateChatSettings(
-            chat.id,
-            isMuted: !chat.isMuted,
-          );
-        } else {
-          _showActionError();
-        }
+        final isMuted = !chat.isMuted;
+        final success = await _localChatRepo.setChatSettings(
+          chat.id,
+          isMuted: isMuted,
+          sync: () => _chatService.muteChat(chat.id, isMuted),
+        );
+        if (!success && mounted) _showActionError();
       case ChatContextAction.clearHistory:
         await _confirmClearHistory(chat);
       case ChatContextAction.delete:
@@ -197,15 +202,15 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
       return;
     }
     await _localChatRepo.deleteChatByServerId(chat.id);
+    if (mounted) widget.onChatRemoved?.call(chat.id);
   }
 
   void _showActionError() {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(AppLocalizations.of(context)!.serverError),
-        backgroundColor: AppStyles.errorColor,
-      ),
+    CustomToast.show(
+      context,
+      AppLocalizations.of(context)!.serverError,
+      type: ToastType.error,
     );
   }
 
@@ -234,6 +239,17 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
 
   Widget _buildPinnedGlassHeader() {
     final statusBarHeight = MediaQuery.of(context).padding.top;
+
+    if (widget.onBack != null) {
+      return Container(
+        padding: EdgeInsets.fromLTRB(20, statusBarHeight + 14, 20, 12),
+        decoration: BoxDecoration(
+          color: context.xaneoSurface.withValues(alpha: .95),
+          border: Border(bottom: BorderSide(color: context.xaneoDivider)),
+        ),
+        child: SizedBox(height: 44, child: _buildHeaderContent()),
+      );
+    }
 
     // BackdropFilter is extremely heavy during page transitions.
     // Use a solid color without blur while transitioning.
@@ -316,7 +332,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
                     color: context.xaneoTextPrimary,
                     size: 16,
                   ),
-                  onTap: () => Navigator.of(context).pop(),
+                  onTap: widget.onBack ?? () => Navigator.of(context).pop(),
                 ),
                 const SizedBox(width: 12),
                 Text(
@@ -491,7 +507,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
     final topOffset = MediaQuery.of(context).padding.top + 70.0;
 
     return StreamBuilder<List<ChatModel>>(
-      stream: _localChatRepo.watchArchivedChats(),
+      stream: _archivedChats,
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
           return Padding(
@@ -575,7 +591,11 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
             return Dismissible(
               key: ValueKey('archive_${chat.id}'),
               direction: DismissDirection.endToStart,
-              onDismissed: (direction) => _unarchiveChat(chat),
+              confirmDismiss: (_) async {
+                // The list stream removes the row on commit.
+                await _unarchiveChat(chat);
+                return false;
+              },
               background: Container(
                 color: Color(0xFF10B981), // Emerald/Premium green
                 alignment: Alignment.centerRight,
@@ -618,10 +638,15 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
   }
 
   Widget _buildChatItemContent(ChatModel chat) {
+    final selected = chat.id == widget.selectedChatId;
     return Material(
-      color: Colors.transparent,
+      color: selected ? context.xaneoOverlay(.06) : Colors.transparent,
       child: InkWell(
         onTap: () {
+          if (widget.onOpenChat?.call(chat) == true) {
+            if (widget.onBack == null) Navigator.of(context).pop();
+            return;
+          }
           Navigator.of(context).push(
             PremiumPageRoute(
               page: ChatScreen(chat: chat),
@@ -676,8 +701,10 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
                             const SizedBox(width: 5),
                           ],
                           Expanded(
-                            child: Text(
+                            child: XbDisplayName(
                               localizedChatName(context, chat),
+                              dio: context.read<ApiClient?>()?.dio,
+                              person: chat.isPersonal ? chat.otherUser : null,
                               style: TextStyle(
                                 fontSize: 15.5,
                                 fontWeight: chat.unreadCount > 0

@@ -1,13 +1,18 @@
+import '../../config/feature_flags.dart';
+import '../../widgets/xb_markdown_text.dart';
+import '../../widgets/xb_markdown_composer.dart';
+import '../../widgets/xb_reaction_picker.dart';
+import '../../widgets/xb_personalization.dart';
+import '../../widgets/xb_todos.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show max, min, pi;
+import 'dart:math' show max, min, pi, Random;
 import 'dart:ui';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:lottie/lottie.dart';
@@ -22,6 +27,10 @@ import '../../models/auth/user_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/appearance_provider.dart';
 import '../../models/message_color_presets.dart';
+import 'widgets/chat_composer_dock.dart';
+import 'widgets/chat_message_timeline.dart';
+import 'widgets/chat_scaffold.dart';
+import 'widgets/chat_surfaces.dart';
 import '../../services/auth/token_storage.dart';
 import '../../services/api/api_client.dart';
 import '../../services/chat/chat_local_repository.dart';
@@ -35,16 +44,22 @@ import '../../styles/app_styles.dart';
 import '../../utils/audio_metadata.dart';
 import '../../utils/message_links.dart';
 import '../../services/scheduled_messages.dart';
+import '../../services/xb_subscription_service.dart';
+import '../../models/xb_subscription_status.dart';
+import '../../l10n/xb_subscription_localizations.dart';
 import '../../widgets/scheduled_messages_dialog.dart';
 import '../../widgets/linked_message_text.dart';
 import '../../controllers/draft_link_preview_controller.dart';
 import '../../widgets/draft_link_preview_composer.dart';
 import '../../utils/chat_name_localizer.dart';
 import '../../utils/avatar_resolver.dart';
-import '../../widgets/common/chat_info_modal.dart';
+import 'chat_info_screen.dart';
 import '../../widgets/common/chat_context_menu.dart';
 import '../../widgets/common/base_custom_modal.dart';
+import '../../widgets/common/mobile_modal_style.dart';
+import '../../widgets/common/mobile_xb_subscription_modal.dart';
 import '../../widgets/common/chat_action_sheet.dart';
+import '../../widgets/common/xaneo_text_selection_menu.dart';
 import '../../widgets/common/forward_message_modal.dart';
 import '../../widgets/common/blur_hash_placeholder.dart';
 import '../../widgets/common/compress_image_modal.dart';
@@ -62,6 +77,9 @@ import '../../utils/local_proxy.dart';
 import 'package:record/record.dart';
 import 'widgets/todo_poll_widgets.dart';
 import '../../widgets/common/create_poll_todo_modals.dart';
+import '../../models/chat/poll_draft.dart';
+import '../../models/chat/structured_message_delivery.dart';
+import '../../l10n/structured_message_strings.dart';
 import '../../widgets/common/edit_community_modal.dart';
 import 'package:camera/camera.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -73,6 +91,8 @@ import '../../widgets/emoji_picker_panel.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 import 'package:xaneo/l10n/community_settings_localizations.dart';
 import '../../services/runtime_translations.dart';
+import '../../widgets/xb_display_name.dart';
+import '../../widgets/common/custom_toast.dart';
 
 class ChannelDiscussion {
   const ChannelDiscussion({
@@ -247,6 +267,89 @@ String? _encodeMessageData(dynamic value) {
   return null;
 }
 
+Map<String, dynamic>? _storedNamePerson(String? data, String key) {
+  final stored = xbTodoMap(data)[key];
+  return stored is Map ? Map<String, dynamic>.from(stored) : null;
+}
+
+String? _formatMessageData(Map<String, dynamic> source) {
+  final raw = source['message_data'];
+  final isMarkdown = source['content_format'] == 'markdown';
+  final preview = source['link_preview'];
+  final assignees = source['todo_assignees'];
+  final pollState = source['poll_state'];
+  final structuredVersion = isStructuredMessageType(source['message_type'])
+      ? source['updated_at'] ?? source['created_at']
+      : null;
+  final author = xbMessagePerson(source);
+  final replyAuthor = source['reply_author'];
+  Map<String, dynamic> metadata = {};
+  if (raw is Map) {
+    metadata = Map<String, dynamic>.from(raw);
+  } else if (raw is String) {
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      // Older messages can carry opaque metadata.
+    }
+    if (decoded is Map) {
+      metadata = Map<String, dynamic>.from(decoded);
+    } else if (!isMarkdown && preview is! Map && assignees is! Map &&
+        pollState is! Map && structuredVersion == null &&
+        author?['name_emojis'] is! List && replyAuthor is! Map) {
+      return _encodeMessageData(raw);
+    }
+  }
+  metadata.remove('_server_content_format');
+  metadata.remove('_server_todo_assignees');
+  metadata.remove('_server_poll_state');
+  metadata.remove('_server_structured_version');
+  metadata.remove('_server_name_author');
+  metadata.remove('_server_reply_author');
+  if (author?['name_emojis'] is List) metadata['_server_name_author'] = author;
+  if (replyAuthor is Map) metadata['_server_reply_author'] = replyAuthor;
+  if (assignees is Map) metadata['_server_todo_assignees'] = assignees;
+  if (pollState is Map) {
+    metadata['_server_poll_state'] = pollStateMetadata(xbTodoMap(pollState));
+  }
+  if (structuredVersion != null) {
+    metadata['_server_structured_version'] = structuredVersion;
+  }
+  if (isMarkdown) metadata['_server_content_format'] = 'markdown';
+  if (preview is Map) metadata['link_preview'] = preview;
+  return metadata.isEmpty ? null : _encodeMessageData(metadata);
+}
+
+String? _serverReplyToId(Map<String, dynamic> source, Object? type) {
+  final replyId = _parseReplyField(
+    source['reply_to_id'] ?? source['reply_to_ref'] ?? source['reply_to'],
+  );
+  return isStructuredMessageSelfReference(
+      type, replyId, _parseReplyField(source['message_id'])) ? null : replyId;
+}
+
+bool _isOwnStructuredAuthor(Map source, UserModel? user) {
+  if (user == null) return false;
+  final username = source['author_username'] ?? source['creator_username'];
+  final userId = source['author_id'] ?? source['creator_id'] ?? source['sender_id'];
+  return username == user.username || userId?.toString() == user.id.toString();
+}
+
+DateTime? _storedStructuredVersion(Message? message) => DateTime.tryParse(
+    xbTodoMap(message?.messageData)['_server_structured_version']?.toString() ?? '');
+
+Value<String?> _pollSelection(Map<String, dynamic> source) {
+  final selected = xbTodoMap(source['poll_state'])['selected_options'];
+  return selected is List ? Value(jsonEncode(selected)) : const Value.absent();
+}
+
+String? _pollCounts(Map<String, dynamic> source) {
+  final counts = xbTodoMap(source['poll_state'])['votes_by_option'] ??
+      source['votes_by_option'];
+  return counts is Map ? jsonEncode(counts) : null;
+}
+
 bool _areSameChat(String? id1, String? id2) {
   if (id1 == null || id2 == null) return false;
   if (id1 == id2) return true;
@@ -314,7 +417,8 @@ bool _messageAllowsUserActions(Message message) {
     'user_unsubscribed_channel',
     'call',
   };
-  return !blockedTypes.contains(message.messageType?.toLowerCase());
+  return !isPendingStructuredMessage(message.serverMessageId) &&
+      !blockedTypes.contains(message.messageType?.toLowerCase());
 }
 
 class _VoicePlaybackState {
@@ -363,8 +467,18 @@ class _VoicePlaybackState {
 class ChatScreen extends StatefulWidget {
   final ChatModel chat;
   final ChannelDiscussion? discussion;
+  final VoidCallback? onClose;
+  final VoidCallback? onBack;
+  final bool showBackButton;
 
-  const ChatScreen({super.key, required this.chat, this.discussion});
+  const ChatScreen({
+    super.key,
+    required this.chat,
+    this.discussion,
+    this.onClose,
+    this.onBack,
+    this.showBackButton = true,
+  });
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -387,23 +501,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   StreamSubscription? _wsEventsSub;
 
   final _messageController = FormattedTextEditingController();
-  late final DraftLinkPreviewController _draftLinkPreview = DraftLinkPreviewController(
-    fetch: (uri) async {
-      final response = await context.read<ApiClient>().post('/link-preview/', data: {'url': uri.toString()});
-      return response.data;
-    },
-  );
+  ModalRoute<dynamic>? _chatRoute;
+  final _canSendDraft = ValueNotifier(false);
+  String _lastDraftText = '';
+  late final DraftLinkPreviewController _draftLinkPreview =
+      DraftLinkPreviewController(
+        fetch: (uri) async {
+          final response = await context.read<ApiClient>().post(
+            '/link-preview/',
+            data: {'url': uri.toString()},
+          );
+          return response.data;
+        },
+      );
   String get _draftPreviewScope =>
       '${widget.chat.id}:${widget.discussion?.channelId}:${widget.discussion?.postId}';
   final List<AttachmentComposition> _attachments = [];
   final Map<String, List<AttachmentComposition>> _outgoingTransfers = {};
   final _messageFocusNode = FocusNode();
   final _scrollController = ScrollController();
-  final GlobalKey _messageListKey = GlobalKey();
-  bool _floatingDateUpdateScheduled = false;
-  List<Message>? _lastFloatingDateMessagesSnapshot;
-  String? _floatingDateText;
-  bool _showFloatingDate = false;
+
   bool _isEmojiPickerVisible = false;
   double _emojiPickerHeight = 300;
   TextSelection _emojiInsertionSelection = const TextSelection.collapsed(
@@ -420,8 +537,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final AudioRecorder _audioRecorder = AudioRecorder();
   bool _isRecording = false;
   Timer? _recordingTimer;
-  int _recordingDurationSeconds = 0;
-  double _dragOffset = 0.0;
+  final _recordingElapsed = ValueNotifier(0);
+  final _recordingDrag = ValueNotifier(0.0);
   bool _isHoldingButton = false;
 
   // Video recording state variables
@@ -435,7 +552,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final Map<String, String> _pendingVideoLocalPaths =
       {}; // file_id -> локальный путь к записи
   late Stream<List<Message>> _messagesStream;
-  ModalRoute<dynamic>? _chatRoute;
 
   // Local copy of otherUser to reflect WS status updates
   Map<String, dynamic>? _otherUser;
@@ -492,9 +608,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Timer? _typingStopTimer;
 
   // Typing state variables (receiving)
-  String? _typingText;
+  final _typingStatus = ValueNotifier<({String text, String? animation})?>(
+    null,
+  );
   Timer? _typingTimer;
-  String? _activeLottiePath;
   String? _jwtToken;
   final Map<String, String> _typingUsers = {};
   final Map<String, String> _typingLottiePaths = {};
@@ -525,6 +642,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       gradient ??= item['author_avatar_gradient']?.toString() ??
           item['avatar_gradient']?.toString();
 
+      final person = xbMessagePerson(item);
       final existing = _userProfiles[senderId];
       if (existing != null) {
         firstName ??= existing['first_name']?.toString();
@@ -536,13 +654,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
       if (firstName != null ||
           avatar != null ||
-          (gradient != null && gradient.isNotEmpty)) {
+          (gradient != null && gradient.isNotEmpty) || person?['name_emojis'] != null) {
         _userProfiles[senderId] = {
           'first_name': (firstName != null && firstName.isNotEmpty)
               ? firstName
               : senderId,
           'avatar': avatar,
           'avatar_gradient': gradient,
+          if (existing?['id'] != null) 'id': existing!['id'],
+          if (existing?['name_emojis'] != null) 'name_emojis': existing!['name_emojis'],
+          if (person?['id'] != null) 'id': person!['id'],
+          if (person?['name_emojis'] != null) 'name_emojis': person!['name_emojis'],
+          if (person?['is_deleted'] != null) 'is_deleted': person!['is_deleted'],
         };
       }
     }
@@ -558,11 +681,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _isMember = true;
   bool _canWrite = true;
   Timer? _slowModeTimer;
+  final _slowModeCountdown = ValueNotifier(0);
   DateTime? _slowModeEndsAt;
   bool _isJoining = false;
   bool _isEphemeralPreview = false;
   String? _chatName;
   Message? _replyingToMessage;
+  bool _editingStructuredMessage = false;
+  Timer? _structuredConfirmationTimer;
 
   Future<int?> _ensureLocalChatId({ChatModel? overrideChat}) async {
     final chatToSave = overrideChat ?? widget.chat;
@@ -601,14 +727,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _loadCameras() async {
-    try {
-      _cameras = await availableCameras();
-    } catch (e) {
-      debugPrint('Error loading cameras: $e');
-    }
-  }
-
   @override
   void initState() {
     super.initState();
@@ -617,7 +735,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _isChatPinned = widget.chat.isPinned;
     _isChatMuted = widget.chat.isMuted;
     _loadJwtToken();
-    _loadCameras();
     _otherUser = widget.chat.otherUser != null
         ? Map<String, dynamic>.from(widget.chat.otherUser!)
         : null;
@@ -659,19 +776,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _commentSummaryTimer?.cancel();
     _discussionRefreshTimer?.cancel();
+    _structuredConfirmationTimer?.cancel();
     _scrollController.removeListener(_scrollListener);
     _draftLinkPreview.dispose();
     _messageController.removeListener(_onTextChanged);
     _wsEventsSub?.cancel();
     _chatWebSocketService.dispose();
     _messageController.dispose();
+    _canSendDraft.dispose();
+    _recordingElapsed.dispose();
+    _recordingDrag.dispose();
     _messageFocusNode.dispose();
     _scrollController.dispose();
 
     _typingRepeatTimer?.cancel();
     _typingStopTimer?.cancel();
     _typingTimer?.cancel();
+    _typingStatus.dispose();
     _slowModeTimer?.cancel();
+    _slowModeCountdown.dispose();
     for (final timer in _typingTimers.values) {
       timer.cancel();
     }
@@ -691,6 +814,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _onTextChanged() {
     final text = _messageController.text;
+    if (text == _lastDraftText) return;
+    _lastDraftText = text;
+    _canSendDraft.value = text.trim().isNotEmpty;
     if (text.isNotEmpty) {
       _startTypingState();
     } else {
@@ -750,8 +876,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _initChat() async {
     if (widget.discussion != null) {
       await _loadDiscussion();
+      if (!mounted) return;
       _wsEventsSub = _chatWebSocketService.events.listen(_handleWsEvent);
       if (_isMember) await _chatWebSocketService.connect(widget.chat.id);
+      if (!mounted) return;
       _discussionRefreshTimer =
           Timer.periodic(const Duration(seconds: 10), (_) {
         if (mounted && !_isHistoryLoading) _loadDiscussion();
@@ -783,11 +911,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
     }
 
-    // 0. Сначала восстанавливаем кэшированные реакции для чата
-    await _loadCachedReactions();
-
     // 1. Check if chat exists locally
     var localId = await _localChatRepo.getLocalChatId(widget.chat.id);
+    if (!mounted) return;
     final isGroupOrChannel = widget.chat.isGroup || widget.chat.isChannel;
     final bool initialIsMember;
     if (!isGroupOrChannel) {
@@ -809,18 +935,34 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       final chatToSave = widget.chat.copyWith(otherUser: existingOtherUser);
       await _localChatRepo.saveChat(chatToSave);
+      if (!mounted) return;
       localId = await _localChatRepo.getLocalChatId(widget.chat.id);
+      if (!mounted) return;
     }
 
     _isEphemeralPreview = !initialIsMember;
     _isMember = initialIsMember;
 
+    if (initialIsMember && localId != null) {
+      final user = context.read<AuthProvider>().user;
+      await _localChatRepo.markChatRead(
+        widget.chat.id,
+        ownSenderIds: [if (user != null) ...[user.id.toString(), user.username]],
+      );
+      if (!mounted) return;
+    }
+
+    await _loadCachedReactions();
+    if (!mounted) return;
+
     if (localId != null) {
       await _localChatRepo.cleanupFakeFileMessages(localId);
       final localCount = await _localChatRepo.getMessageCount(localId);
+      if (!mounted) return;
 
       if (localCount > 0) {
         await _warmVisibleImageCache(localId);
+        if (!mounted) return;
       }
 
       if (mounted) {
@@ -843,6 +985,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       } else {
         // If we have no messages locally, do a blocking load of the first page
         await _loadMoreMessages();
+        if (!mounted) return;
         await _warmVisibleImageCache(localId);
         if (mounted) {
           setState(() {
@@ -853,8 +996,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
 
     // 3. Connect to WebSocket for E2EE updates
+    if (!mounted) return;
     _wsEventsSub = _chatWebSocketService.events.listen(_handleWsEvent);
     await _chatWebSocketService.connect(widget.chat.id);
+    if (!mounted) return;
 
     // 4. Mark messages as read since the chat is open
     _markChatAsRead();
@@ -1023,6 +1168,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _sweepEncryptedMessages(int localId) async {
     try {
       final messages = await _localChatRepo.getMessagesForChat(localId);
+      if (!mounted) return;
       final List<MessagesCompanion> companionsToUpdate = [];
       final cryptoService = context.read<CryptoService>();
 
@@ -1120,22 +1266,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return false;
   }
 
-  void _markChatAsRead() async {
-    final localId = _localChatId;
-    if (localId != null) {
-      await _localChatRepo.markMessagesAsReadInDb(localId);
-      if (mounted) {
-        setState(() {});
-      }
-    }
-    _chatService.markMessagesAsRead(widget.chat.id);
+  void _markChatAsRead() {
+    if (!mounted || _isEphemeralPreview || widget.discussion != null) return;
+    final chatId = widget.chat.id;
     final currentUser = context.read<AuthProvider>().user;
+    unawaited(_localChatRepo.markChatRead(
+      chatId,
+      ownSenderIds: [
+        if (currentUser != null) ...[currentUser.id.toString(), currentUser.username],
+      ],
+    ));
+    unawaited(_chatService.markMessagesAsRead(chatId));
     if (currentUser != null) {
-      XaneoGrpcService().markAsRead(widget.chat.id, currentUser.id.toString());
+      XaneoGrpcService().markAsRead(chatId, currentUser.id.toString());
     }
     _chatWebSocketService.send({
       'type': 'mark_read',
-      'chat_id': widget.chat.id,
+      'chat_id': chatId,
     });
   }
 
@@ -1415,12 +1562,37 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<Set<String>> _saveStructuredHistory(
+    List<MessagesCompanion> messages,
+    Map<String, String> sentCiphertexts,
+  ) async {
+    final replaced = <String>{};
+    final remaining = <MessagesCompanion>[];
+    for (final message in messages) {
+      final id = message.serverMessageId.value;
+      final ciphertext = sentCiphertexts[id];
+      if (ciphertext != null &&
+          await _localChatRepo.confirmPendingStructuredMessage(
+            await pendingStructuredMessageId(ciphertext),
+            message,
+            keepPendingText: message.textContent.value == ciphertext,
+          )) {
+        replaced.add(id);
+      } else {
+        remaining.add(message);
+      }
+    }
+    if (remaining.isNotEmpty) await _localChatRepo.saveMessagesBatch(remaining);
+    return replaced;
+  }
+
   Future<void> _syncLatestMessages() async {
     final localId = _localChatId;
     if (localId == null) return;
 
     try {
       final cryptoService = context.read<CryptoService>();
+      final currentUser = context.read<AuthProvider>().user;
       final response = await _chatService.getEncryptedMessages(
         widget.chat.id,
         limit: 20,
@@ -1432,6 +1604,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (results.isEmpty) return;
 
         final List<MessagesCompanion> companions = [];
+        final sentCiphertexts = <String, String>{};
         final msgIds = results
             .map((item) => item['id']?.toString() ?? '')
             .where((id) => id.isNotEmpty)
@@ -1466,12 +1639,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             final existingMsg = existingMap[msgId]!;
             final existingText = existingMsg.textContent;
             existingFileUrl = existingMsg.fileUrl;
-            if (cryptoService.isEncryptedMessage(existingText) &&
+            final incomingVersion = isStructuredMessageType(item['message_type'])
+                ? DateTime.tryParse((item['updated_at'] ?? item['created_at'])?.toString() ?? '')
+                : null;
+            final cachedVersion = _storedStructuredVersion(existingMsg);
+            if (incomingVersion != null &&
+                cachedVersion != null &&
+                incomingVersion.isBefore(cachedVersion)) {
+              continue;
+            }
+            final structuredChanged = incomingVersion != null &&
+                (cachedVersion == null || incomingVersion.isAfter(cachedVersion));
+            if ((structuredChanged || cryptoService.isEncryptedMessage(existingText)) &&
                 encryptedText.isNotEmpty) {
               decrypted = await cryptoService.decryptChatMessage(
                   encryptedText, widget.chat.id,
                   message: Map<String, dynamic>.from(item));
               await Future.delayed(Duration.zero);
+              if (structuredChanged && xbTodoMap(decrypted)['type'] != item['message_type']) {
+                continue;
+              }
             } else {
               decrypted = existingText;
             }
@@ -1491,14 +1678,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           final messageType = item['message_type']?.toString() ??
               existingMap[msgId]?.messageType;
           final messageId = item['message_id']?.toString();
+          if (isStructuredMessageType(messageType) &&
+              encryptedText.isNotEmpty &&
+              _isOwnStructuredAuthor(item, currentUser)) {
+            sentCiphertexts[msgId] = encryptedText;
+          }
           final completionStatusVal = item['completion_status'] != null
               ? jsonEncode(item['completion_status'])
               : null;
-          final votesByOptionVal = item['votes_by_option'] != null
-              ? jsonEncode(item['votes_by_option'])
-              : null;
+          final votesByOptionVal = _pollCounts(item);
           final itemMessageData = item['message_data'];
-          final messageDataVal = _encodeMessageData(itemMessageData);
+          final messageDataVal = _formatMessageData(item);
           final replyMarkupVal = (itemMessageData is Map &&
                   itemMessageData['reply_markup'] != null)
               ? jsonEncode(itemMessageData['reply_markup'])
@@ -1508,8 +1698,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               isFavorites: widget.chat.isFavorites);
           final isReadFinal = isServerRead ||
               (existingMap.containsKey(msgId) && existingMap[msgId]!.isRead);
-          final replyToIdVal = _parseReplyField(
-              item['reply_to_id'] ?? item['reply_to_ref'] ?? item['reply_to']);
+          final replyToIdVal = _serverReplyToId(item, messageType);
           final replyTextRaw = _parseReplyField(item['reply_text']);
           String? replyTextVal;
           if (replyTextRaw != null) {
@@ -1532,6 +1721,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               messageId: Value(messageId),
               completionStatus: Value(completionStatusVal),
               votesByOption: Value(votesByOptionVal),
+              userVotes: _pollSelection(item),
               isRead: Value(isReadFinal),
               replyToId: Value(replyToIdVal),
               replyText: Value(replyTextVal),
@@ -1542,9 +1732,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           );
         }
 
-        if (companions.isNotEmpty) {
-          await _localChatRepo.saveMessagesBatch(companions);
-        }
+        final replaced = await _saveStructuredHistory(companions, sentCiphertexts);
+        newMessagesCount -= replaced.where((id) => !existingMap.containsKey(id)).length;
 
         if (mounted) {
           setState(() {
@@ -1683,197 +1872,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Widget _buildDateSeparator(DateTime dt) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.symmetric(vertical: 12),
-      alignment: Alignment.center,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : Colors.black.withValues(alpha: 0.06),
-            width: 0.8,
-          ),
-        ),
-        child: Text(
-          _formatDateSeparator(dt),
-          style: TextStyle(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.62)
-                : Colors.black.withValues(alpha: 0.58),
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            fontFamily: null,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFloatingDateBadge(String text) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: DecoratedBox(
-        decoration: const BoxDecoration(),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                context.xaneoOverlay(0.16),
-                context.xaneoOverlay(0.06),
-              ],
-            ),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: context.xaneoDivider,
-              width: 0.8,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.18),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Text(
-            text,
-            style: TextStyle(
-              color: context.xaneoTextPrimary,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              fontFamily: null,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _updateFloatingDate() {
-    if (!mounted || _loadedMessages.isEmpty) {
-      if (_floatingDateText != null || _showFloatingDate) {
-        setState(() {
-          _floatingDateText = null;
-          _showFloatingDate = false;
-        });
-      }
-      return;
-    }
-
-    final rootRenderObject = _messageListKey.currentContext?.findRenderObject();
-    if (rootRenderObject == null) return;
-
-    RenderSliverMultiBoxAdaptor? sliver;
-    void findSliver(RenderObject object) {
-      if (object is RenderSliverMultiBoxAdaptor) {
-        sliver = object;
-        return;
-      }
-      object.visitChildren(findSliver);
-    }
-
-    findSliver(rootRenderObject);
-    if (sliver == null) return;
-
-    RenderBox? viewportBox;
-    RenderObject? parent = sliver;
-    while (parent != null) {
-      if (parent is RenderBox && parent is! RenderSliver) {
-        viewportBox = parent;
-        break;
-      }
-      parent = parent.parent;
-    }
-    viewportBox ??= rootRenderObject is RenderBox ? rootRenderObject : null;
-    if (viewportBox == null || !viewportBox.hasSize) return;
-
-    final visibleTop = MediaQuery.paddingOf(context).top + 64;
-    final viewportHeight = viewportBox.size.height;
-    int? topVisibleIndex;
-    var minTop = double.infinity;
-    var isInlineDividerNearTop = false;
-
-    RenderBox? child = sliver!.firstChild;
-    while (child != null) {
-      final parentData = child.parentData as SliverMultiBoxAdaptorParentData?;
-      final index = parentData?.index;
-      if (index != null && index >= 0 && index < _loadedMessages.length) {
-        try {
-          final offset = child.localToGlobal(
-            Offset.zero,
-            ancestor: viewportBox,
-          );
-          final childTop = offset.dy;
-          final childBottom = childTop + child.size.height;
-
-          if (childBottom > visibleTop && childTop < viewportHeight) {
-            if (childTop < minTop && childBottom > visibleTop + 10) {
-              minTop = childTop;
-              topVisibleIndex = index;
-            }
-
-            final hasDivider = index == _loadedMessages.length - 1 ||
-                !_isSameMessageDay(
-                  _loadedMessages[index].timestamp,
-                  _loadedMessages[index + 1].timestamp,
-                );
-            if (hasDivider &&
-                childTop >= visibleTop - 20 &&
-                childTop <= visibleTop + 12) {
-              isInlineDividerNearTop = true;
-            }
-          }
-        } catch (_) {}
-      }
-      child = sliver!.childAfter(child);
-    }
-
-    final newDateText = topVisibleIndex == null
-        ? null
-        : _formatDateSeparator(_loadedMessages[topVisibleIndex].timestamp);
-    final shouldShow = newDateText != null && !isInlineDividerNearTop;
-
-    if (newDateText != _floatingDateText || shouldShow != _showFloatingDate) {
-      setState(() {
-        _floatingDateText = newDateText;
-        _showFloatingDate = shouldShow;
-      });
-    }
-  }
-
-  void _scheduleFloatingDateUpdate() {
-    if (_floatingDateUpdateScheduled || !mounted) return;
-    _floatingDateUpdateScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _floatingDateUpdateScheduled = false;
-      if (!mounted) return;
-
-      // A bottom sheet keeps the chat route alive underneath its transition.
-      // Avoid walking the sliver render tree while that transition is active;
-      // the badge will be refreshed by the next scroll or message emission.
-      if (_chatRoute?.isCurrent != true) return;
-      _updateFloatingDate();
-    });
-  }
-
-  bool _isSameMessageDay(DateTime first, DateTime second) {
-    final a = first.toLocal();
-    final b = second.toLocal();
-    return a.year == b.year && a.month == b.month && a.day == b.day;
-  }
-
   Element? _findElementByKey(Key key) {
     Element? foundElement;
     void visitor(Element element) {
@@ -1973,11 +1971,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         });
       }
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-            content: Text((AppLocalizations.of(context)
-                    ?.soobschenieNahoditsyaVysheVIstorii_dc90 ??
-                'Fallback'))),
+      CustomToast.show(
+        context,
+        (AppLocalizations.of(context)
+                ?.soobschenieNahoditsyaVysheVIstorii_dc90 ??
+            'Fallback'),
       );
     }
   }
@@ -2057,7 +2055,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             isRead: true,
             timestamp: _parseDateTime(row['created_at']) ?? DateTime.now(),
             messageType: row['message_type']?.toString() ?? 'regular',
-            messageData: _encodeMessageData(row['message_data']),
+            messageData: _formatMessageData(row),
           ));
         }
       }
@@ -2077,7 +2075,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           isRead: true,
           timestamp: _parseDateTime(post['created_at']) ?? DateTime.now(),
           messageType: post['message_type']?.toString() ?? 'regular',
-          messageData: _encodeMessageData(post['message_data']),
+          messageData: _formatMessageData(post),
         ));
       }
       if (!mounted) return;
@@ -2121,6 +2119,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     try {
       final localCount = await _localChatRepo.getMessageCount(localId);
+      if (!mounted) return;
 
       // If we have more messages locally than what we are currently showing, just show them
       if (localCount > _limit) {
@@ -2141,6 +2140,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
 
       final cryptoService = context.read<CryptoService>();
+      final currentUser = context.read<AuthProvider>().user;
       final response = await _chatService.getEncryptedMessages(
         widget.chat.id,
         limit: 20,
@@ -2160,6 +2160,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         }
 
         final List<MessagesCompanion> companions = [];
+        final sentCiphertexts = <String, String>{};
         final msgIds = results
             .map((item) => item['id']?.toString() ?? '')
             .where((id) => id.isNotEmpty)
@@ -2190,12 +2191,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             final existingMsg = existingMap[msgId]!;
             final existingText = existingMsg.textContent;
             existingFileUrl = existingMsg.fileUrl;
-            if (cryptoService.isEncryptedMessage(existingText) &&
+            final incomingVersion = isStructuredMessageType(item['message_type'])
+                ? DateTime.tryParse((item['updated_at'] ?? item['created_at'])?.toString() ?? '')
+                : null;
+            final cachedVersion = _storedStructuredVersion(existingMsg);
+            if (incomingVersion != null &&
+                cachedVersion != null &&
+                incomingVersion.isBefore(cachedVersion)) {
+              continue;
+            }
+            final structuredChanged = incomingVersion != null &&
+                (cachedVersion == null || incomingVersion.isAfter(cachedVersion));
+            if ((structuredChanged || cryptoService.isEncryptedMessage(existingText)) &&
                 encryptedText.isNotEmpty) {
               decrypted = await cryptoService.decryptChatMessage(
                   encryptedText, widget.chat.id,
                   message: Map<String, dynamic>.from(item));
               await Future.delayed(Duration.zero);
+              if (structuredChanged && xbTodoMap(decrypted)['type'] != item['message_type']) {
+                continue;
+              }
             } else {
               decrypted = existingText;
             }
@@ -2215,14 +2230,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           final messageType = item['message_type']?.toString() ??
               existingMap[msgId]?.messageType;
           final messageId = item['message_id']?.toString();
+          if (isStructuredMessageType(messageType) &&
+              encryptedText.isNotEmpty &&
+              _isOwnStructuredAuthor(item, currentUser)) {
+            sentCiphertexts[msgId] = encryptedText;
+          }
           final completionStatusVal = item['completion_status'] != null
               ? jsonEncode(item['completion_status'])
               : null;
-          final votesByOptionVal = item['votes_by_option'] != null
-              ? jsonEncode(item['votes_by_option'])
-              : null;
+          final votesByOptionVal = _pollCounts(item);
           final itemMessageData = item['message_data'];
-          final messageDataVal = _encodeMessageData(itemMessageData);
+          final messageDataVal = _formatMessageData(item);
           final replyMarkupVal = (itemMessageData is Map &&
                   itemMessageData['reply_markup'] != null)
               ? jsonEncode(itemMessageData['reply_markup'])
@@ -2233,8 +2251,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           final isReadFinal = isServerRead ||
               (existingMap.containsKey(msgId) && existingMap[msgId]!.isRead);
 
-          final replyToIdVal = _parseReplyField(
-              item['reply_to_id'] ?? item['reply_to_ref'] ?? item['reply_to']);
+          final replyToIdVal = _serverReplyToId(item, messageType);
           final replyTextRaw = _parseReplyField(item['reply_text']);
           String? replyTextVal;
           if (replyTextRaw != null) {
@@ -2257,6 +2274,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               messageId: Value(messageId),
               completionStatus: Value(completionStatusVal),
               votesByOption: Value(votesByOptionVal),
+              userVotes: _pollSelection(item),
               isRead: Value(isReadFinal),
               replyToId: Value(replyToIdVal),
               replyText: Value(replyTextVal),
@@ -2267,14 +2285,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           );
         }
 
-        if (companions.isNotEmpty) {
-          await _localChatRepo.saveMessagesBatch(companions);
-        }
+        await _saveStructuredHistory(companions, sentCiphertexts);
 
         if (mounted) {
           // Single setState: update limit + stream + hasMore + loading flag all at once
           setState(() {
-            _limit = localCount + results.length;
+            _limit = localCount + results.length + _loadedMessages.where(
+              (message) => isPendingStructuredMessage(message.serverMessageId),
+            ).length;
             _updateStream();
             if (results.length < 20) _hasMoreMessages = false;
             _isHistoryLoading = false;
@@ -2306,6 +2324,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       return;
     }
+    if (type == 'error' &&
+        const {
+          'reaction_limit', 'xb_required', 'invalid_reaction', 'reaction_not_allowed',
+          'invalid_poll', 'invalid_options', 'invalid_option', 'invalid_mode',
+          'invalid_poll_settings', 'correct_answer_required', 'invalid_explanation',
+          'todo_invalid', 'todo_invalid_assignee', 'todo_xb_required', 'todo_scope', 'todo_forbidden',
+        }.contains(event['code']) &&
+        event['message'] is String && mounted) {
+      CustomToast.show(
+        context,
+        event['message'] as String,
+        type: ToastType.error,
+      );
+      return;
+    }
+
+    if (type == 'structured_message_updated') {
+      if (_areSameChat(event['chat_id']?.toString(), widget.chat.id)) {
+        try {
+          final id = int.tryParse(event['message_id']?.toString() ?? '');
+          if (id == null) return;
+          final snapshot = event['message'] is Map
+              ? event
+              : await _getStructuredSnapshot(context.read<ApiClient>(), id);
+          if (mounted) await _applyStructuredSnapshot(snapshot);
+        } catch (error) {
+          debugPrint('Could not refresh structured message: $error');
+        }
+      }
+      return;
+    }
+
     if (type == 'comment_count_update') {
       final postId = int.tryParse(event['post_id']?.toString() ?? '');
       if (widget.chat.isChannel && postId != null) {
@@ -2382,50 +2432,37 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           final otherUsername = _otherUser?['username']?.toString();
           if (userId == otherId ||
               event['username']?.toString() == otherUsername) {
+            _typingTimer?.cancel();
+            _typingStatus.value = eventIsTyping
+                ? (
+                    text: getActionText(action),
+                    animation: getLottieAsset(action),
+                  )
+                : null;
             if (eventIsTyping) {
-              setState(() {
-                _typingText = getActionText(action);
-                _activeLottiePath = getLottieAsset(action);
-              });
-              _typingTimer?.cancel();
               _typingTimer = Timer(const Duration(seconds: 5), () {
-                if (mounted) {
-                  setState(() {
-                    _typingText = null;
-                    _activeLottiePath = null;
-                  });
-                }
+                if (mounted) _typingStatus.value = null;
               });
-            } else {
-              setState(() {
-                _typingText = null;
-                _activeLottiePath = null;
-              });
-              _typingTimer?.cancel();
             }
           }
         } else {
-          // Для групповых чатов
+          void stopTyping() {
+            _typingUsers.remove(userId);
+            _typingLottiePaths.remove(userId);
+            _typingTimers.remove(userId)?.cancel();
+            _updateGroupTypingStatus();
+          }
+
           if (eventIsTyping) {
-            setState(() {
-              _typingUsers[userId] = getActionText(action);
-              _typingLottiePaths[userId] = getLottieAsset(action);
-            });
+            _typingUsers[userId] = getActionText(action);
+            _typingLottiePaths[userId] = getLottieAsset(action);
+            _updateGroupTypingStatus();
             _typingTimers[userId]?.cancel();
             _typingTimers[userId] = Timer(const Duration(seconds: 5), () {
-              if (mounted) {
-                setState(() {
-                  _typingUsers.remove(userId);
-                  _typingLottiePaths.remove(userId);
-                });
-              }
+              if (mounted) stopTyping();
             });
           } else {
-            setState(() {
-              _typingUsers.remove(userId);
-              _typingLottiePaths.remove(userId);
-            });
-            _typingTimers[userId]?.cancel();
+            stopTyping();
           }
         }
         return;
@@ -2492,8 +2529,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               final rUserId = rUserIdRaw is int
                   ? rUserIdRaw
                   : int.tryParse(rUserIdRaw?.toString() ?? '');
-              return rUserId == userId &&
-                  (action == 'remove' ? r['emoji'] == emoji : true);
+              return rUserId == userId && r['emoji'] == emoji;
             });
 
             if (action == 'add') {
@@ -2611,6 +2647,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final cryptoService = context.read<CryptoService>();
     final decrypted = await cryptoService
         .decryptChatMessage(encryptedText, widget.chat.id, message: event);
+    if (!mounted || !_areSameChat(chatId, widget.chat.id)) return;
 
     final localId = _localChatId;
     if (localId != null) {
@@ -2637,14 +2674,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final completionStatusVal = event['completion_status'] != null
           ? jsonEncode(event['completion_status'])
           : null;
-      final votesByOptionVal = event['votes_by_option'] != null
-          ? jsonEncode(event['votes_by_option'])
-          : null;
+      final votesByOptionVal = _pollCounts(event);
       final eventMessageData = event['message_data'];
-      final messageDataVal = event['link_preview'] is Map ? _encodeMessageData({
-        if (eventMessageData is Map) ...Map<String, dynamic>.from(eventMessageData),
-        'link_preview': event['link_preview'],
-      }) : _encodeMessageData(eventMessageData);
+      final messageDataVal = _formatMessageData({
+        ...event,
+        'message_type': messageType,
+      });
       final replyMarkupVal =
           (eventMessageData is Map && eventMessageData['reply_markup'] != null)
               ? jsonEncode(eventMessageData['reply_markup'])
@@ -2656,8 +2691,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final isOutgoing = senderId == currentUser2?.username ||
           senderId == currentUser2?.id?.toString();
 
-      final replyToIdVal = _parseReplyField(
-          event['reply_to_id'] ?? event['reply_to_ref'] ?? event['reply_to']);
+      final replyToIdVal = _serverReplyToId(event, messageType);
       final replyTextRaw = _parseReplyField(event['reply_text']);
       String? replyTextVal;
       if (replyTextRaw != null) {
@@ -2670,13 +2704,28 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
       // A bot response can arrive while our optimistic message is still
       // pending. Only an echo authored by the current user may acknowledge it.
-      if (isOutgoing && _pendingTextTempIds.isNotEmpty) {
+      var replacedStructured = false;
+      if (isOutgoing &&
+          !isStructuredMessageType(messageType) &&
+          _pendingTextTempIds.isNotEmpty) {
         final tempId = _pendingTextTempIds.removeAt(0);
         String? finalFileUrl = fileInfoJson;
         String? finalMessageType = messageType;
+        String? finalMessageData = messageDataVal;
         try {
           final existing =
               await _localChatRepo.getMessagesByServerIds([tempId]);
+          if (existing.isNotEmpty &&
+              xbTodoMap(messageDataVal)['link_preview'] is! Map) {
+            final localPreview =
+                xbTodoMap(existing.first.messageData)['link_preview'];
+            if (localPreview is Map) {
+              finalMessageData = _formatMessageData({
+                ...event,
+                'link_preview': localPreview,
+              });
+            }
+          }
           if (existing.isNotEmpty && existing.first.fileUrl != null) {
             final oldParsed = jsonDecode(existing.first.fileUrl!);
             if (oldParsed is Map) {
@@ -2723,13 +2772,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           fileUrl: finalFileUrl,
           messageType: finalMessageType,
           timestamp: timestamp,
+          messageData: finalMessageData == null
+              ? const Value.absent()
+              : Value(finalMessageData),
         );
         _outgoingTransfers.remove(tempId);
         _messagesToAnimate.remove(tempId);
         _animatedMessageIds.add(msgId);
       } else {
-        await _localChatRepo.saveMessage(
-          MessagesCompanion(
+        final confirmed = MessagesCompanion(
             serverMessageId: Value(msgId),
             chatId: Value(localId),
             senderId: Value(senderId),
@@ -2740,6 +2791,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             messageId: Value(messageId),
             completionStatus: Value(completionStatusVal),
             votesByOption: Value(votesByOptionVal),
+            userVotes: _pollSelection(event),
             isRead: Value(isOutgoing
                 ? false
                 : _parseIsRead(Map<String, dynamic>.from(event),
@@ -2749,11 +2801,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             replyAuthorName: Value(replyAuthorNameVal),
             replyMarkup: Value(replyMarkupVal),
             messageData: Value(messageDataVal),
-          ),
         );
+        if (isStructuredMessageType(messageType) &&
+            _isOwnStructuredAuthor(event, currentUser2)) {
+          final pendingId = await pendingStructuredMessageId(encryptedText);
+          replacedStructured = await _localChatRepo.confirmPendingStructuredMessage(
+            pendingId, confirmed, keepPendingText: decrypted == null,
+          );
+          if (replacedStructured) {
+            _messagesToAnimate.remove(pendingId);
+            _animatedMessageIds.add(msgId);
+          }
+        }
+        if (!replacedStructured) await _localChatRepo.saveMessage(confirmed);
       }
 
-      if (!isAlreadyKnown) {
+      if (!isAlreadyKnown && !replacedStructured) {
         _messagesToAnimate.add(msgId);
         if (mounted) {
           setState(() {
@@ -2763,6 +2826,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         }
       }
 
+      if (!mounted) return;
       // Mark the message as read on the server only for incoming messages
       final currentUser = context.read<AuthProvider>().user;
       final isMyMessage = senderId == currentUser?.username ||
@@ -3135,11 +3199,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final hasPermission = await _requestCameraPermissions();
       if (!hasPermission) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text((AppLocalizations.of(context)
-                        ?.trebuetsyaRazreshenieNaKameruI_06fa ??
-                    'Fallback'))),
+          CustomToast.show(
+            context,
+            (AppLocalizations.of(context)
+                    ?.trebuetsyaRazreshenieNaKameruI_06fa ??
+                'Fallback'),
+            type: ToastType.warning,
           );
         }
         return;
@@ -3148,11 +3213,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final camera = await _getCameraToUse();
       if (camera == null) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text(
-                    (AppLocalizations.of(context)?.kameraNeNaydena_208d ??
-                        'Fallback'))),
+          CustomToast.show(
+            context,
+            (AppLocalizations.of(context)?.kameraNeNaydena_208d ?? 'Fallback'),
+            type: ToastType.warning,
           );
         }
         return;
@@ -3193,16 +3257,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         setState(() {
           _isRecordingVideo = true;
           _videoRecordingDurationSeconds = 0.0;
-          _dragOffset = 0.0;
+          _recordingElapsed.value = 0;
+          _recordingDrag.value = 0.0;
         });
       }
 
       _videoRecordingTimer =
           Timer.periodic(const Duration(milliseconds: 100), (timer) {
         if (mounted) {
-          setState(() {
-            _videoRecordingDurationSeconds += 0.1;
-          });
+          _videoRecordingDurationSeconds = timer.tick / 10;
+          _recordingElapsed.value = _videoRecordingDurationSeconds.toInt();
           if (_videoRecordingDurationSeconds >= 60.0) {
             _stopAndSendVideoRecording();
           }
@@ -3211,10 +3275,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('Error starting video recording: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(
-                  '${AppLocalizations.of(context)?.kameraNeNaydena_208d ?? 'Camera error'}: $e')),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.kameraNeNaydena_208d ?? 'Camera error'}: $e',
+          type: ToastType.error,
         );
       }
     }
@@ -3244,14 +3308,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         setState(() {
           _isRecordingVideo = false;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                (AppLocalizations.of(context)?.zapisVideoOtmenena_1db7 ??
-                    'Fallback')),
-            backgroundColor: Colors.redAccent.withValues(alpha: 0.9),
-            duration: const Duration(seconds: 1),
-          ),
+        CustomToast.show(
+          context,
+          (AppLocalizations.of(context)?.zapisVideoOtmenena_1db7 ?? 'Fallback'),
+          duration: const Duration(seconds: 1),
         );
       }
     } catch (e) {
@@ -3295,14 +3355,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           await localFile.delete();
         }
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text((AppLocalizations.of(context)
-                      ?.slishkomKorotkoeVideosoobschenie_4676 ??
-                  'Fallback')),
-              backgroundColor: Colors.orangeAccent.withValues(alpha: 0.9),
-              duration: const Duration(seconds: 1),
-            ),
+          CustomToast.show(
+            context,
+            (AppLocalizations.of(context)
+                    ?.slishkomKorotkoeVideosoobschenie_4676 ??
+                'Fallback'),
+            type: ToastType.warning,
+            duration: const Duration(seconds: 1),
           );
         }
         return;
@@ -3382,111 +3441,103 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('Error uploading video message: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(
-                  '${AppLocalizations.of(context)?.videoMessage ?? 'Video message'}: $e')),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.videoMessage ?? 'Video message'}: $e',
+          type: ToastType.error,
         );
       }
     }
   }
 
   Future<void> _handleTodoCompletionUpdate(Map<String, dynamic> event) async {
+    final chatId = _localChatId;
     final messageId = event['todo_message_id']?.toString();
     final itemIndex = event['item_index'];
-    final isCompleted = event['is_completed'] as bool?;
+    final isCompleted = event['is_completed'];
 
-    if (messageId == null || itemIndex == null || isCompleted == null) return;
-
-    final repo = context.read<LocalChatRepository>();
-    final dbMsg = await repo.getMessageByMessageId(messageId);
-    if (dbMsg != null) {
-      final statusMap = dbMsg.completionStatus != null
-          ? Map<String, dynamic>.from(jsonDecode(dbMsg.completionStatus!))
-          : <String, dynamic>{};
-
-      statusMap[itemIndex.toString()] = isCompleted;
-      final updatedStatus = jsonEncode(statusMap);
-
-      await repo.updateMessageCompanion(
-        MessagesCompanion(
-          id: Value(dbMsg.id),
-          completionStatus: Value(updatedStatus),
-        ),
-      );
+    if (chatId == null ||
+        messageId == null ||
+        itemIndex == null ||
+        isCompleted is! bool) {
+      return;
     }
+
+    final completion = event['completion_status'];
+    await _localChatRepo.updateStructuredMessage(
+      messageId,
+      chatId: chatId,
+      update: (message) {
+        final status = completion is Map
+            ? xbTodoMap(completion)
+            : (xbTodoMap(message.completionStatus)
+              ..[itemIndex.toString()] = isCompleted);
+        return todoCompletionUpdate(message, status, event['todo_assignees']);
+      },
+    );
   }
 
   Future<void> _handlePollVoteUpdate(Map<String, dynamic> event) async {
+    final chatId = _localChatId;
     final messageId = event['poll_message_id']?.toString();
-    if (messageId == null) return;
+    if (chatId == null || messageId == null) return;
+
+    final pollState = xbTodoMap(event['poll_state']);
+    if (pollState.isNotEmpty) {
+      await _localChatRepo.updateStructuredMessage(
+        messageId,
+        chatId: chatId,
+        update: (message) => pollStateUpdate(
+          message,
+          pollState,
+          ownVote: event['is_own_vote'] == true,
+        ),
+      );
+      return;
+    }
 
     final optionId = event['option_id']?.toString();
     if (optionId == null) return;
-
     final removeVote = event['remove_vote'] == true;
     final userId = event['user_id']?.toString();
     final username = event['username']?.toString();
+    final user = context.read<AuthProvider>().user;
+    final isOwnVote = user != null &&
+        (userId == user.id.toString() || username == user.username);
 
-    final repo = context.read<LocalChatRepository>();
-    final dbMsg = await repo.getMessageByMessageId(messageId);
-    if (dbMsg != null) {
-      // 1. Update userVotes (if this vote belongs to the current user)
-      final currentUser = context.read<AuthProvider>().user;
-      final isCurrentUser = (currentUser != null &&
-          (userId == currentUser.id.toString() ||
-              username == currentUser.username));
-
-      List<String> userVotes = [];
-      if (dbMsg.userVotes != null && dbMsg.userVotes!.isNotEmpty) {
+    // Legacy servers broadcast a single option instead of a full snapshot.
+    await _localChatRepo.updateStructuredMessage(
+      messageId,
+      chatId: chatId,
+      update: (message) {
+        var userVotes = <String>[];
         try {
-          userVotes = List<String>.from(jsonDecode(dbMsg.userVotes!));
+          userVotes = List<String>.from(jsonDecode(message.userVotes ?? '[]'));
         } catch (_) {}
-      }
 
-      if (isCurrentUser) {
-        if (removeVote) {
-          if (!userVotes.contains(optionId)) {
-            // Vote already removed locally, skip duplicate increment/decrement
-            return;
+        if (isOwnVote) {
+          if (removeVote != userVotes.contains(optionId)) return null;
+          if (removeVote) {
+            userVotes.remove(optionId);
+          } else {
+            userVotes.add(optionId);
           }
-          userVotes.remove(optionId);
-        } else {
-          if (userVotes.contains(optionId)) {
-            // Vote already added locally, skip duplicate increment/decrement
-            return;
-          }
-          userVotes.add(optionId);
         }
-      }
 
-      // 2. Update votesByOption
-      Map<String, dynamic> votesByOption = {};
-      if (dbMsg.votesByOption != null && dbMsg.votesByOption!.isNotEmpty) {
-        try {
-          votesByOption =
-              Map<String, dynamic>.from(jsonDecode(dbMsg.votesByOption!));
-        } catch (_) {}
-      }
-
-      final int currentOptionCount = votesByOption[optionId] is num
-          ? (votesByOption[optionId] as num).toInt()
-          : int.tryParse(votesByOption[optionId]?.toString() ?? '') ?? 0;
-
-      if (removeVote) {
-        votesByOption[optionId] = (currentOptionCount - 1).clamp(0, 999999);
-      } else {
-        votesByOption[optionId] = currentOptionCount + 1;
-      }
-
-      await repo.updateMessageCompanion(
-        MessagesCompanion(
-          id: Value(dbMsg.id),
+        final votesByOption = xbTodoMap(message.votesByOption);
+        final optionCount = votesByOption[optionId];
+        final current = optionCount is num
+            ? optionCount.toInt()
+            : int.tryParse(optionCount.toString()) ?? 0;
+        votesByOption[optionId] =
+            removeVote ? (current - 1).clamp(0, 999999) : current + 1;
+        return MessagesCompanion(
           votesByOption: Value(jsonEncode(votesByOption)),
-          userVotes: Value(jsonEncode(userVotes)),
-        ),
-      );
-    }
+          userVotes:
+              isOwnVote ? Value(jsonEncode(userVotes)) : const Value.absent(),
+        );
+      },
+    );
   }
 
   ScheduledMessagesApi _scheduledApi() {
@@ -3512,6 +3563,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ChatActionSheet.show(
       context,
       actions: [
+        if (FeatureFlags.xbSubscriptionEnabled)
+          ChatSheetAction(
+            icon: Icons.code_rounded,
+            title: 'Markdown · XB',
+            subtitle: 'Заголовки, цитаты, таблицы и код',
+            onSelected: _openXbMarkdownComposer,
+          ),
         if (_messageController.text.trim().isNotEmpty ||
             _attachments.isNotEmpty)
           ChatSheetAction(
@@ -3537,7 +3595,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       context,
       api: _scheduledApi(),
       chatId: chatId,
-      seal: (text) => crypto.encryptScheduledMessage(text, chatId),
+      seal: (text, sendAt) async {
+        final dio = context.read<ApiClient>().dio;
+        final payload = await crypto.encryptScheduledMessage(text, chatId);
+        await authorizeXbEmojis(dio, text: text, cipher: payload['encrypted_text'] as String, chatId: chatId, sendAt: sendAt);
+        return payload;
+      },
       decrypt: (payload) => crypto.decryptScheduledMessage(payload, chatId),
       foreground: context.xaneoTextPrimary,
       background: context.xaneoSurface,
@@ -3563,8 +3626,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         throw ScheduleException(scheduleText(context, 'unsupportedReply'));
       final comment = widget.discussion != null;
       final crypto = context.read<CryptoService>();
+      final dio = context.read<ApiClient>().dio;
       final submission = ScheduledSubmission(
         api: _scheduledApi(),
+        authorize: (payload, date) => authorizeXbEmojis(dio,
+          text: text, cipher: payload['encrypted_text'] as String, chatId: chatId, sendAt: date),
         prepare: () async {
           await Future.wait(
             files.map((file) => file.uploadFuture).whereType<Future<void>>(),
@@ -3598,14 +3664,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         });
         _stopTypingState();
       }
-      ScaffoldMessenger.of(
+      CustomToast.show(
         context,
-      ).showSnackBar(SnackBar(content: Text(scheduleText(context, 'saved'))));
+        scheduleText(context, 'saved'),
+        type: ToastType.success,
+      );
     } catch (error) {
       if (mounted)
-        ScaffoldMessenger.of(
+        CustomToast.show(
           context,
-        ).showSnackBar(SnackBar(content: Text(error.toString())));
+          error.toString(),
+          type: ToastType.error,
+        );
     }
   }
 
@@ -3625,17 +3695,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
 
     if (_attachments.any((a) => a.status == 'error')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            AppLocalizations.of(context)?.oshibkaZagruzkiFayla_86e5 ??
-                'File upload error',
-          ),
-        ),
+      CustomToast.show(
+        context,
+        AppLocalizations.of(context)?.oshibkaZagruzkiFayla_86e5 ??
+            'File upload error',
+        type: ToastType.error,
       );
       return;
     }
 
+    final api = context.read<ApiClient>();
     final localAttachments = List<AttachmentComposition>.from(_attachments);
     final linkPreviewFuture = _draftLinkPreview.snapshotForSend(text, scope: _draftPreviewScope);
     _messageController.clear();
@@ -3827,6 +3896,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             'Encryption key is not available for chat ${widget.chat.id}');
       }
 
+      await authorizeXbEmojis(api.dio, text: text, cipher: encryptedText, chatId: widget.chat.id);
+
       final String? firstFileId =
           localAttachments.isNotEmpty ? localAttachments[0].fileId : null;
 
@@ -3899,11 +3970,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           }
           _updateStream();
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content:
-                Text('Не удалось отправить сообщение. Попробуйте ещё раз.'),
-          ),
+        CustomToast.show(
+          context,
+          'Не удалось отправить сообщение. Попробуйте ещё раз.',
+          type: ToastType.error,
         );
       }
     }
@@ -3922,6 +3992,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     try {
       final cipher = await crypto.encryptMessage(text, widget.chat.id);
       if (cipher == null || cipher.isEmpty) throw StateError('No group key');
+      await authorizeXbEmojis(api.dio, text: text, cipher: cipher, chatId: widget.chat.id);
       final files = _attachments
           .map((file) => {
                 'file_id': file.fileId,
@@ -3958,82 +4029,117 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await _loadDiscussion();
     } catch (_) {
       if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Не удалось отправить комментарий')),
+        CustomToast.show(
+          context,
+          'Не удалось отправить комментарий',
+          type: ToastType.error,
         );
     }
   }
 
-  Future<void> _sendPollMessage(
-      String question, List<String> options, bool isMultipleChoice) async {
-    final cryptoService = context.read<CryptoService>();
-    final List<Map<String, String>> optionsList = options
-        .asMap()
-        .entries
-        .map((e) => {'id': 'opt_${e.key}', 'text': e.value})
-        .toList();
-
-    final payload = jsonEncode({
-      'type': 'poll',
-      'question': question,
-      'options': optionsList,
-      'is_multiple_choice': isMultipleChoice,
-      'is_native': true,
-    });
-
-    try {
-      final encryptedText =
-          await cryptoService.encryptMessage(payload, widget.chat.id);
-      final encryptedQuestion =
-          await cryptoService.encryptMessage(question, widget.chat.id);
-
-      if (encryptedText != null && encryptedQuestion != null) {
-        await _chatWebSocketService.send({
-          'type': 'poll_message',
-          'encrypted_content': encryptedText,
-          'encrypted_question': encryptedQuestion,
-          'question': question,
-          'chat_id': widget.chat.id,
-        });
-      }
-    } catch (e) {
-      debugPrint('Error sending poll over WS: $e');
-    }
+  Future<void> _createPoll() async {
+    final draft = await CreatePollModal.show(context);
+    if (draft == null || !mounted) return;
+    await _sendStructuredMessage(
+      content: draft.toContent(),
+      heading: draft.question,
+      config: draft.toConfig(),
+    );
   }
 
-  Future<void> _sendTodoListMessage(String title, List<String> items) async {
-    final cryptoService = context.read<CryptoService>();
-    final List<Map<String, dynamic>> itemsList = items
-        .map((item) => {
-              'text': item,
-              'completed': false,
-            })
-        .toList();
+  bool get _supportsTodoAssignment =>
+      !widget.chat.isFavorites && (widget.chat.isPersonal || widget.chat.isGroup);
 
-    final payload = jsonEncode({
-      'type': 'todo_list',
-      'title': title,
-      'items': itemsList,
-      'is_native': true,
-    });
+  Future<void> _createTodoList() async {
+    final draft = await showXbTodoComposer(
+      context, context.read<ApiClient>().dio, widget.chat.id,
+      supportsAssignment: _supportsTodoAssignment,
+    );
+    if (draft == null || !mounted) return;
+    await _sendStructuredMessage(
+      content: xbTodoPayload(draft),
+      heading: draft.title,
+      config: draft.toConfig(),
+    );
+  }
+
+  Future<void> _sendStructuredMessage({
+    required Map<String, dynamic> content,
+    required String heading,
+    required Map<String, dynamic> config,
+  }) async {
+    final type = content['type'] as String;
+    final poll = type == 'poll';
+    final chatId = widget.chat.id;
+    final crypto = context.read<CryptoService>();
+    final currentUser = context.read<AuthProvider>().user;
+    final socket = _chatWebSocketService;
+    final repository = _localChatRepo;
+    final startedAt = DateTime.now();
+    final text = jsonEncode(content);
+    final errorKey = poll ? 'pollModal.sendError' : 'todoModal.sendError';
+    var pendingId = '$pendingStructuredMessagePrefix'
+        '${startedAt.microsecondsSinceEpoch}_${Random.secure().nextInt(1 << 31)}';
 
     try {
-      final encryptedText =
-          await cryptoService.encryptMessage(payload, widget.chat.id);
-      final encryptedTitle =
-          await cryptoService.encryptMessage(title, widget.chat.id);
-
-      if (encryptedText != null && encryptedTitle != null) {
-        await _chatWebSocketService.send({
-          'type': 'todo_list_message',
-          'encrypted_content': encryptedText,
-          'encrypted_title': encryptedTitle,
-          'title': title,
-          'chat_id': widget.chat.id,
-        });
+      final localId = _localChatId ?? await _ensureLocalChatId();
+      if (!mounted || !_areSameChat(chatId, widget.chat.id)) return;
+      if (localId == null || currentUser == null) {
+        throw StateError('Chat or sender unavailable');
       }
-    } catch (e) {
-      debugPrint('Error sending todo list over WS: $e');
+      await repository.saveMessage(MessagesCompanion(
+        serverMessageId: Value(pendingId),
+        chatId: Value(localId),
+        senderId: Value(currentUser.username),
+        textContent: Value(text),
+        messageType: Value(type),
+        timestamp: Value(startedAt),
+      ));
+      if (mounted && _areSameChat(chatId, widget.chat.id)) {
+        setState(() {
+          _limit++;
+          _updateStream();
+        });
+        if (_scrollController.hasClients) {
+          _scrollController.animateTo(0,
+              duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+        }
+      }
+
+      final encrypted = await crypto.encryptMessage(text, chatId);
+      final encryptedHeading = await crypto.encryptMessage(heading, chatId);
+      if (encrypted == null || encryptedHeading == null) {
+        throw StateError('Could not encrypt structured message');
+      }
+      final correlatedId = await pendingStructuredMessageId(encrypted);
+      if (await repository.updateMessageServerId(pendingId, correlatedId) != 1) {
+        throw StateError('Local pending message unavailable');
+      }
+      pendingId = correlatedId;
+      if (!await socket.send({
+        'type': poll ? 'poll_message' : 'todo_list_message',
+        'encrypted_content': encrypted,
+        if (poll) 'encrypted_question': encryptedHeading
+        else 'encrypted_title': encryptedHeading,
+        if (poll) 'poll_config': config else 'todo_config': config,
+        'chat_id': chatId,
+      })) {
+        throw StateError('Could not send structured message');
+      }
+    } catch (error) {
+      debugPrint('Could not submit $type: $error');
+      try {
+        await repository.deleteMessageByServerId(pendingId);
+      } catch (cacheError) {
+        debugPrint('Could not clear local pending message: $cacheError');
+      }
+      if (mounted && _areSameChat(chatId, widget.chat.id)) {
+        CustomToast.show(
+          context,
+          structuredMessageText(context, errorKey),
+          type: ToastType.error,
+        );
+      }
     }
   }
 
@@ -4180,10 +4286,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('Error picking files: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(
-                  '${AppLocalizations.of(context)?.otpravkaFaylov_aaca ?? 'Files'}: $e')),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.otpravkaFaylov_aaca ?? 'Files'}: $e',
+          type: ToastType.error,
         );
       }
     }
@@ -4428,30 +4534,110 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ]);
   }
 
+  Future<void> _openXbMarkdownComposer() async {
+    final scope = _draftPreviewScope;
+    final original = _messageController.text;
+    final result = await showXbMarkdownComposer(
+      context,
+      original,
+    );
+    if (!mounted || result == null || _draftPreviewScope != scope ||
+        _messageController.text != original) return;
+    _messageController.value = TextEditingValue(
+      text: result.text,
+      selection: TextSelection.collapsed(offset: result.text.length),
+    );
+    if (result.send) {
+      await _sendMessage();
+    } else {
+      _messageFocusNode.requestFocus();
+    }
+  }
+
+  bool _checkingMarkdownAccess = false;
+
+  Future<void> _selectAttachmentMarkdown() async {
+    final auth = context.read<AuthProvider>();
+    final userId = auth.user?.id;
+    if (userId == null || _checkingMarkdownAccess) return;
+    final scope = _draftPreviewScope;
+    bool isCurrent() => mounted &&
+        auth.user?.id == userId &&
+        _draftPreviewScope == scope &&
+        ModalRoute.of(context)?.isCurrent != false;
+
+    final strings = AppLocalizations.of(context);
+    final service = XbSubscriptionService(context.read<ApiClient>());
+    _checkingMarkdownAccess = true;
+    ToastHandle? progress;
+    final showProgress = Timer(const Duration(milliseconds: 250), () {
+      if (isCurrent()) {
+        progress = CustomToast.showContent(
+          context,
+          Text(strings?.proverkaDostupnosti_da13 ?? 'Checking availability…'),
+        );
+      }
+    });
+
+    XbSubscriptionStatus? status;
+    try {
+      status = await service.getStatus();
+    } catch (_) {
+      // An invalid response also leaves the entitlement unconfirmed.
+    } finally {
+      showProgress.cancel();
+      progress?.close();
+      _checkingMarkdownAccess = false;
+    }
+    if (!isCurrent()) return;
+    if (status == null) {
+      CustomToast.show(
+        context,
+        strings?.connectionError ?? 'Could not check XB access. Try again.',
+        type: ToastType.error,
+      );
+    } else if (status.isActive) {
+      await _openXbMarkdownComposer();
+    } else {
+      await MobileXbSubscriptionModal.show(context);
+    }
+  }
+
   void _showAttachmentMenu() {
     final l10n = AppLocalizations.of(context);
-    ChatActionSheet.show(context, actions: [
-      ChatSheetAction(icon: Icons.event_note_rounded, title: scheduleText(context, 'list'),
-        subtitle: scheduleText(context, 'reschedule'), onSelected: _openScheduledList),
-      ChatSheetAction(
-        icon: Icons.insert_drive_file_rounded,
-        title: l10n?.fayly_200c ?? 'Fallback',
-        subtitle: l10n?.otpravitFotoVideoAudioIli_37e9 ?? 'Fallback',
-        onSelected: _pickFilesUnified,
-      ),
-      ChatSheetAction(
-        icon: Icons.poll_rounded,
-        title: l10n?.sozdatOpros_8401 ?? 'Fallback',
-        subtitle: l10n?.provedenieGolosovaniyaVChate_a629 ?? 'Fallback',
-        onSelected: () => CreatePollModal.show(context, _sendPollMessage),
-      ),
-      ChatSheetAction(
-        icon: Icons.check_box_rounded,
-        title: l10n?.sozdatToDoSpisok_cb50 ?? 'Fallback',
-        subtitle: l10n?.spisokZadachSOtmetkamiVypolneniya_c778 ?? 'Fallback',
-        onSelected: () => CreateTodoModal.show(context, _sendTodoListMessage),
-      ),
-    ]);
+    ChatActionSheet.show(
+      context,
+      actions: [
+        if (FeatureFlags.xbSubscriptionEnabled)
+          ChatSheetAction(
+            icon: Icons.code_rounded,
+            title: 'Markdown · XB',
+            subtitle: XbSubscriptionLocalizations.of(context)
+                .text('messenger.markdown.benefitHint'),
+            onSelected: _selectAttachmentMarkdown,
+          ),
+        ChatSheetAction(icon: Icons.event_note_rounded, title: scheduleText(context, 'list'),
+          subtitle: scheduleText(context, 'reschedule'), onSelected: _openScheduledList),
+        ChatSheetAction(
+          icon: Icons.insert_drive_file_rounded,
+          title: l10n?.fayly_200c ?? 'Fallback',
+          subtitle: l10n?.otpravitFotoVideoAudioIli_37e9 ?? 'Fallback',
+          onSelected: _pickFilesUnified,
+        ),
+        ChatSheetAction(
+          icon: Icons.poll_rounded,
+          title: l10n?.sozdatOpros_8401 ?? 'Fallback',
+          subtitle: l10n?.provedenieGolosovaniyaVChate_a629 ?? 'Fallback',
+          onSelected: _createPoll,
+        ),
+        ChatSheetAction(
+          icon: Icons.check_box_rounded,
+          title: l10n?.sozdatToDoSpisok_cb50 ?? 'Fallback',
+          subtitle: l10n?.spisokZadachSOtmetkamiVypolneniya_c778 ?? 'Fallback',
+          onSelected: _createTodoList,
+        ),
+      ],
+    );
   }
 
   Future<void> _startRecording() async {
@@ -4459,11 +4645,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final hasPermission = await _audioRecorder.hasPermission();
       if (!hasPermission) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text((AppLocalizations.of(context)
-                        ?.trebuetsyaRazreshenieNaZapisAudio_8175 ??
-                    'Fallback'))),
+          CustomToast.show(
+            context,
+            (AppLocalizations.of(context)
+                    ?.trebuetsyaRazreshenieNaZapisAudio_8175 ??
+                'Fallback'),
+            type: ToastType.warning,
           );
         }
         return;
@@ -4498,17 +4685,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           _isRecording = true;
-          _recordingDurationSeconds = 0;
-          _dragOffset = 0.0;
+          _recordingElapsed.value = 0;
+          _recordingDrag.value = 0.0;
         });
       }
 
       _recordingTimer?.cancel();
       _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
         if (mounted && _isRecording) {
-          setState(() {
-            _recordingDurationSeconds++;
-          });
+          _recordingElapsed.value = timer.tick;
         }
       });
     } catch (e) {
@@ -4537,13 +4722,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           _isRecording = false;
         });
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text((AppLocalizations.of(context)?.zapisOtmenena_1609 ??
-                'Fallback')),
-            backgroundColor: Colors.redAccent.withValues(alpha: 0.9),
-            duration: const Duration(seconds: 1),
-          ),
+        CustomToast.show(
+          context,
+          (AppLocalizations.of(context)?.zapisOtmenena_1609 ?? 'Fallback'),
+          duration: const Duration(seconds: 1),
         );
       }
     } catch (e) {
@@ -4568,7 +4750,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
       if (path == null) return;
 
-      final duration = _recordingDurationSeconds;
+      final duration = _recordingElapsed.value;
       if (duration < 1) {
         // Delete file if too short
         final file = File(path);
@@ -4576,14 +4758,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           await file.delete();
         }
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text((AppLocalizations.of(context)
-                      ?.slishkomKorotkoeSoobschenie_c2ee ??
-                  'Fallback')),
-              backgroundColor: Colors.orangeAccent.withValues(alpha: 0.9),
-              duration: const Duration(seconds: 1),
-            ),
+          CustomToast.show(
+            context,
+            (AppLocalizations.of(context)?.slishkomKorotkoeSoobschenie_c2ee ??
+                'Fallback'),
+            type: ToastType.warning,
+            duration: const Duration(seconds: 1),
           );
         }
         return;
@@ -4737,13 +4917,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('Error uploading/sending voice: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(
-                  '${AppLocalizations.of(context)?.voiceMessage ?? 'Voice message'}: $e')),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.voiceMessage ?? 'Voice message'}: $e',
+          type: ToastType.error,
         );
       }
     }
+  }
+
+  Widget _buildRecordingTimer(TextStyle style) {
+    return ValueListenableBuilder<int>(
+      valueListenable: _recordingElapsed,
+      builder: (context, seconds, _) =>
+          Text(_formatRecordingDuration(seconds), style: style),
+    );
+  }
+
+  Widget _buildRecordingDragHint({required Widget child}) {
+    return ValueListenableBuilder<double>(
+      valueListenable: _recordingDrag,
+      child: child,
+      builder: (context, offset, child) =>
+          Transform.translate(offset: Offset(offset, 0), child: child),
+    );
   }
 
   String _formatRecordingDuration(int seconds) {
@@ -4758,7 +4955,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final text = value.text;
     final selection = value.selection;
 
-    if (selection.isCollapsed) return;
+    if (!selection.isValid || selection.isCollapsed) return;
 
     final selectedText = selection.textInside(text);
     final newText = text.replaceRange(
@@ -4836,155 +5033,109 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final currentUser = context.watch<AuthProvider>().user;
-    final appearance = context.watch<AppearanceProvider>();
-    final wallpaper = appearance.wallpaper;
-    final wallpaperDecoration = wallpaper.resolveDecoration();
-    final wallpaperBlur = (appearance.xnxTheme?.blurPercent ?? 0) * 0.24;
-    final media = MediaQuery.of(context);
-    final maximumEmojiHeight = max(
-      160.0,
-      media.size.height - media.viewInsets.bottom - 140,
-    );
-    final effectiveEmojiHeight = min(
-      _emojiPickerHeight,
-      maximumEmojiHeight,
-    );
+    final xbPeer = widget.chat.isPersonal ? xbPeerId(_otherUser) : null;
+    final xbDio = context.read<ApiClient>().dio;
 
     final chat = Provider<ChatWebSocketService>.value(
       value: _chatWebSocketService,
       child: PopScope(
-        canPop: !_isEmojiPickerVisible,
+        canPop: widget.onClose == null && !_isEmojiPickerVisible,
         onPopInvokedWithResult: (didPop, result) {
-          if (!didPop) _closeEmojiPicker();
+          if (didPop) return;
+          if (_isEmojiPickerVisible) {
+            _closeEmojiPicker();
+          } else {
+            (widget.onBack ?? widget.onClose)?.call();
+          }
         },
-        child: Scaffold(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          resizeToAvoidBottomInset: true,
-          extendBodyBehindAppBar: true,
-          appBar: _buildAppBar(context),
-          body: Stack(
-            children: [
-              // Stunning Liquid Glass Background decoration
-              RepaintBoundary(child: _buildGlassBackground()),
-              if (wallpaperDecoration != null)
-                Positioned.fill(
-                  child: RepaintBoundary(
-                    child: DecoratedBox(decoration: wallpaperDecoration),
-                  ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const ChatBackdrop(),
+            if (xbPeer != null)
+              RepaintBoundary(
+                child: XbPeerDecoration(
+                  dio: xbDio,
+                  userId: xbPeer,
+                  viewerId: currentUser?.id.toString(),
+                  cache: _xbAppearanceCache,
+                  onChatStyle: (value) {
+                    if (mounted && xbPeerId(_otherUser) == xbPeer) {
+                      setState(() => _xbCustomChat = (xbPeer, value));
+                    }
+                  },
                 ),
-              if (wallpaperDecoration != null && wallpaperBlur > 0)
-                Positioned.fill(
-                  child: ClipRect(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(
-                        sigmaX: wallpaperBlur,
-                        sigmaY: wallpaperBlur,
+              ),
+            ChatScaffold(
+              appBar: _buildAppBar(context),
+              composer: ChatComposerDock(
+                emojiVisible: _isEmojiPickerVisible,
+                emojiHeight: _emojiPickerHeight,
+                emojiPanelBuilder: (context) => EmojiPickerPanel(
+                  isDark: context.isDarkTheme,
+                  onEmojiSelected: _insertEmoji,
+                  xbDio: FeatureFlags.xbSubscriptionEnabled ? xbDio : null,
+                ),
+                composer: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildAttachmentsPreviewPanel(),
+                    _buildBottomBar(context),
+                  ],
+                ),
+              ),
+              body: Selector<PlaybackProvider, bool>(
+                selector: (_, playback) => playback.showPlayerControls,
+                builder: (context, playerVisible, player) {
+                  final padding = MediaQuery.paddingOf(context);
+                  final insets = EdgeInsets.only(
+                    top: padding.top +
+                        (playerVisible ? TopChatAudioMiniPlayer.height : 0),
+                    bottom: padding.bottom,
+                  );
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      RepaintBoundary(
+                        child: _isLoading
+                            ? Padding(
+                                padding: insets,
+                                child: Center(
+                                  child: CircularProgressIndicator(
+                                    color: context.xaneoTextMuted,
+                                  ),
+                                ),
+                              )
+                            : _buildMessagesList(currentUser, insets),
                       ),
-                      child: const SizedBox.expand(),
-                    ),
-                  ),
-                ),
-
-              // The list fills the whole chat area. The composer is drawn over
-              // it, so messages remain visible through its translucent surface.
-              Positioned.fill(
-                child: RepaintBoundary(
-                  child: _isLoading
-                      ? const Center(
-                          child: CircularProgressIndicator(
-                            color: Colors.white54,
-                          ),
-                        )
-                      : _buildMessagesList(currentUser),
-                ),
+                      Positioned(
+                        top: padding.top,
+                        left: 0,
+                        right: 0,
+                        child: player!,
+                      ),
+                      if (_isRecordingVideo &&
+                          _cameraController != null &&
+                          _cameraController!.value.isInitialized)
+                        _buildVideoRecordingOverlay(),
+                    ],
+                  );
+                },
+                child: _buildMiniPlayer(),
               ),
-
-              Positioned(
-                top: MediaQuery.paddingOf(context).top + 58,
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: IgnorePointer(
-                    child: AnimatedOpacity(
-                      opacity: _showFloatingDate && _floatingDateText != null
-                          ? 1
-                          : 0,
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeInOut,
-                      child: _floatingDateText == null
-                          ? const SizedBox.shrink()
-                          : _buildFloatingDateBadge(_floatingDateText!),
-                    ),
-                  ),
-                ),
-              ),
-
-              // Compact input bar overlay.
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: SafeArea(
-                  top: false,
-                  child: RepaintBoundary(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            16,
-                            4,
-                            16,
-                            _isEmojiPickerVisible ? 4 : 8,
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _buildAttachmentsPreviewPanel(),
-                              _buildBottomBar(context),
-                            ],
-                          ),
-                        ),
-                        ClipRect(
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            curve: Curves.easeOutCubic,
-                            height: _isEmojiPickerVisible
-                                ? effectiveEmojiHeight
-                                : 0,
-                            child: EmojiPickerPanel(
-                              isDark: Theme.of(context).brightness ==
-                                  Brightness.dark,
-                              onEmojiSelected: _insertEmoji,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
-              // Mini Media Player
-              _buildMiniPlayer(),
-
-              if (_isRecordingVideo &&
-                  _cameraController != null &&
-                  _cameraController!.value.isInitialized)
-                _buildVideoRecordingOverlay(),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
 
-    // Only this small Builder subscribes to route changes. Keep the chat
-    // subtree identical when a sheet covers/uncovers the route, so its
-    // message list and composer do not rebuild during the transition.
-    return Builder(builder: (routeContext) {
-      _chatRoute = ModalRoute.of(routeContext);
-      return chat;
-    });
+    // Route changes affect scroll affordances, but can keep this child intact.
+    return Builder(
+      builder: (routeContext) {
+        _chatRoute = ModalRoute.of(routeContext);
+        return chat;
+      },
+    );
   }
 
   Widget _buildVideoRecordingOverlay() {
@@ -5037,10 +5188,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         color: Colors.black45,
                         borderRadius: BorderRadius.circular(16),
                       ),
-                      child: Text(
-                        _formatRecordingDuration(
-                            _videoRecordingDurationSeconds.toInt()),
-                        style: const TextStyle(
+                      child: _buildRecordingTimer(
+                        const TextStyle(
                           color: Colors.white,
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -5092,15 +5241,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildMiniPlayer() {
-    final topOffset =
-        MediaQuery.of(context).padding.top + 64; // Under the AppBar
-    // Positioned всегда в дереве (он в Stack). Анимация появления/исчезновения
-    // делается внутри через AnimatedSwitcher: slide-down + fade на появление,
-    // slide-up + fade на исчезновение.
-    return Positioned(
-      top: topOffset,
-      left: 16,
-      right: 16,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Consumer<PlaybackProvider>(
         builder: (context, playbackProvider, child) {
           final isVisible = playbackProvider.showPlayerControls;
@@ -5135,14 +5277,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ),
     );
   }
-
-  // Pre-cached color constants — avoids creating new Color objects on every build
-  static const _glowIndigo = Color(0x3F6366F1); // 0.25 opacity
-  static const _glowIndigoT = Color(0x006366F1); // 0.0 opacity
-  static const _glowFuchsia = Color(0x2ED946EF); // 0.18 opacity
-  static const _glowFuchsiaT = Color(0x00D946EF); // 0.0 opacity
-  static const _glassTint =
-      Color(0xD9000000); // ~0.85 opacity replaces blur+0.75
 
   Map<String, dynamic>? _getAttachmentData(Message msg) {
     if (msg.fileUrl != null && msg.fileUrl!.isNotEmpty) {
@@ -5239,101 +5373,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildGlassBackground() {
-    // Instead of BackdropFilter (which recomputes blur every frame during scroll),
-    // we use a solid dark layer over subtle gradient orbs.
-    // This achieves the same "frosted glass" visual at zero GPU cost.
-    return Stack(
-      children: [
-        // Floating glow bubble 1 (Top right)
-        Positioned(
-          top: -40,
-          right: -40,
-          child: Container(
-            width: 280,
-            height: 280,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [_glowIndigo, _glowIndigoT],
-              ),
-            ),
-          ),
-        ),
-        // Floating glow bubble 2 (Bottom left)
-        Positioned(
-          bottom: 120,
-          left: -85,
-          child: Container(
-            width: 320,
-            height: 320,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [_glowFuchsia, _glowFuchsiaT],
-              ),
-            ),
-          ),
-        ),
-        // Theme-aware translucent overlay (replaces BackdropFilter blur)
-        Positioned.fill(
-          child: Container(
-            color: context.isDarkTheme ? _glassTint : const Color(0xEAF7F7FA),
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildHeaderDroplet({
     required Widget child,
     VoidCallback? onTap,
     bool isCircle = true,
   }) {
-    final borderRadius = BorderRadius.circular(20);
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: DecoratedBox(
-        decoration: const BoxDecoration(),
-        child: Container(
-          width: isCircle ? 40 : null,
-          height: 40,
-          decoration: BoxDecoration(
-            shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
-            borderRadius: isCircle ? null : borderRadius,
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                context.xaneoOverlay(0.13),
-                context.xaneoOverlay(0.05),
-              ],
-            ),
-            border: Border.all(
-              color: context.xaneoDivider,
-              width: 1,
-            ),
-          ),
-          child: Material(
-            color: Colors.transparent,
-            child: onTap != null
-                ? InkWell(
-                    customBorder: isCircle ? const CircleBorder() : null,
-                    borderRadius: isCircle ? null : borderRadius,
-                    onTap: onTap,
-                    child: Center(child: child),
-                  )
-                : Center(child: child),
-          ),
-        ),
+    final body = Align(
+      alignment: isCircle ? Alignment.center : Alignment.centerLeft,
+      child: child,
+    );
+    return ChatGlassSurface(
+      radius: 22,
+      child: SizedBox(
+        width: isCircle ? 44 : double.infinity,
+        height: 44,
+        child: onTap == null ? body : InkWell(onTap: onTap, child: body),
       ),
     );
   }
 
   PreferredSizeWidget _buildAppBar(BuildContext context) {
-    // Replaced BackdropFilter with solid semi-transparent background.
-    // BackdropFilter on AppBar was recomputing blur on every scroll frame
-    // because extendBodyBehindAppBar makes the list scroll underneath.
     final displayName = widget.discussion != null
         ? 'Комментарии'
         : widget.chat.isFavorites
@@ -5348,48 +5407,50 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return PreferredSize(
       preferredSize: const Size.fromHeight(64),
       child: AppBar(
+        forceMaterialTransparency: true,
         backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        leadingWidth: 52,
-        leading: Center(
+        toolbarHeight: 64,
+        automaticallyImplyLeading: false,
+        leadingWidth: 56,
+        leading: widget.showBackButton ? Center(
           child: Padding(
             padding: const EdgeInsets.only(left: 12),
             child: _buildHeaderDroplet(
               isCircle: true,
-              onTap: () => Navigator.of(context).pop(),
-              child: FaIcon(FontAwesomeIcons.chevronLeft,
-                  color: context.xaneoTextPrimary, size: 14),
+              onTap: _closeChat,
+              child: Icon(
+                Icons.arrow_back_rounded,
+                color: context.xaneoTextPrimary,
+                size: 21,
+              ),
             ),
           ),
-        ),
-        centerTitle: true,
+        ) : null,
+        centerTitle: false,
+        titleSpacing: widget.showBackButton ? 8 : 12,
         title: _buildHeaderDroplet(
           isCircle: false,
           onTap: widget.discussion != null
               ? null
               : () async {
-                  final currentChat = ChatModel(
-                    id: widget.chat.id,
-                    name: widget.chat.name,
-                    avatar: widget.chat.avatar,
-                    avatarGradient: widget.chat.avatarGradient,
-                    lastMessage: widget.chat.lastMessage,
-                    lastMessageTime: widget.chat.lastMessageTime,
-                    unreadCount: widget.chat.unreadCount,
-                    isGroup: widget.chat.isGroup,
-                    isChannel: widget.chat.isChannel,
-                    isPersonal: widget.chat.isPersonal,
-                    isFavorites: widget.chat.isFavorites,
+                  final currentChat = widget.chat.copyWith(
+                    name: displayName,
+                    avatar: headerAvatar,
+                    avatarGradient: headerAvatarGradient,
                     otherUser: _otherUser,
-                    isEncrypted: widget.chat.isEncrypted,
-                    lastMessageType: widget.chat.lastMessageType,
                   );
-                  final targetMsgId = await ChatInfoModal.show(
+                  final targetMsgId = await ChatInfoScreen.open(
                     context,
                     currentChat,
+                    appearanceCache: _xbAppearanceCache,
+                    viewerId: context.read<AuthProvider>().user?.id.toString(),
                     onOpenSettings: widget.chat.isGroup || widget.chat.isChannel
-                        ? _openCommunitySettings
+                        ? () async {
+                            if (mounted) await _openCommunitySettings();
+                          }
                         : null,
                   );
                   if (targetMsgId != null && mounted) {
@@ -5398,34 +5459,39 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 },
           child: Padding(
             padding: widget.discussion == null
-                ? const EdgeInsets.fromLTRB(2, 0, 14, 0)
+                ? const EdgeInsets.fromLTRB(6, 0, 14, 0)
                 : const EdgeInsets.symmetric(horizontal: 14),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (widget.discussion == null) ...[
-                  AvatarWidget(
-                    username: displayName,
-                    avatar: headerAvatar,
-                    avatarGradient: headerAvatarGradient,
-                    hasAvatar:
-                        headerAvatar != null && headerAvatar.trim().isNotEmpty,
-                    size: 30,
-                    icon: widget.chat.isFavorites
-                        ? FontAwesomeIcons.solidBookmark
-                        : null,
+                  ChatInfoScreen.avatarHero(
+                    widget.chat.id,
+                    AvatarWidget(
+                      username: displayName,
+                      avatar: headerAvatar,
+                      avatarGradient: headerAvatarGradient,
+                      hasAvatar:
+                          headerAvatar != null && headerAvatar.trim().isNotEmpty,
+                      size: 30,
+                      icon: widget.chat.isFavorites
+                          ? FontAwesomeIcons.solidBookmark
+                          : null,
+                    ),
                   ),
                   const SizedBox(width: 8),
                 ],
                 Flexible(
                   fit: FlexFit.loose,
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisAlignment: MainAxisAlignment.center,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
+                      XbDisplayName(
                         displayName,
+                        dio: context.read<ApiClient?>()?.dio,
+                        person: widget.chat.isPersonal ? _otherUser : null,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppStyles.bodyMedium.copyWith(
@@ -5448,8 +5514,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               child: _buildHeaderDroplet(
                 isCircle: true,
                 onTap: _showCallTypeMenu,
-                child: FaIcon(FontAwesomeIcons.phone,
-                    color: context.xaneoTextSecondary, size: 16),
+                child: Icon(
+                  Icons.phone_outlined,
+                  color: context.xaneoTextPrimary,
+                  size: 20,
+                ),
               ),
             ),
             const SizedBox(width: 8),
@@ -5458,10 +5527,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             child: _buildHeaderDroplet(
               isCircle: true,
               onTap: _showCurrentChatContextMenu,
-              child: FaIcon(
-                FontAwesomeIcons.ellipsisVertical,
-                color: context.xaneoTextSecondary,
-                size: 16,
+              child: Icon(
+                Icons.more_vert_rounded,
+                color: context.xaneoTextPrimary,
+                size: 22,
               ),
             ),
           ),
@@ -5543,77 +5612,47 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _showBotCommandsMenu() async {
     if (_botCommands.isEmpty) return;
-    await BaseCustomModal.show<void>(
+    final commands = List.of(_botCommands);
+    final command = await BaseCustomModal.showContent<String>(
       context: context,
-      child: Builder(builder: (sheetContext) {
-        return SafeArea(
-          child: Container(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.55,
-            ),
-            margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            decoration: BoxDecoration(
-              color: sheetContext.xaneoSurface,
-              borderRadius: BorderRadius.circular(sheetContext.xaneoRadius(20)),
-              border: Border.all(
-                color: sheetContext.xaneoDivider,
-              ),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Material(
-              type: MaterialType.transparency,
-              child: ListView.separated(
-                shrinkWrap: true,
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                itemCount: _botCommands.length,
-                separatorBuilder: (_, __) => Divider(
-                  height: 1,
-                  indent: 16,
-                  endIndent: 16,
-                  color: sheetContext.xaneoDivider,
-                ),
-                itemBuilder: (context, index) {
-                  final command = _botCommands[index];
-                  final name = command['command'] ?? '';
-                  final description = command['description'] ?? '';
-                  return ListTile(
-                    dense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 3,
-                    ),
-                    title: Text(
-                      '/$name',
-                      style: TextStyle(
-                        color: context.xaneoTextPrimary,
-                        fontFamily: null,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    subtitle: description.isEmpty
-                        ? null
-                        : Text(
-                            description,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: context.xaneoTextSecondary,
-                              fontSize: 12.5,
-                            ),
-                          ),
-                    onTap: () {
-                      Navigator.of(sheetContext).pop();
-                      _sendBotCommand(name);
-                    },
-                  );
-                },
-              ),
+      builder: (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MobileModalHeader(
+            title: Text(RuntimeTranslations.instance.resolveByText('Команды')),
+            trailing: const MobileModalCloseButton(),
+          ),
+          const SizedBox(height: 8),
+          Flexible(
+            child: ListView.separated(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              itemCount: commands.length,
+              separatorBuilder: (_, __) => const Divider(height: 1),
+              itemBuilder: (context, index) {
+                final name = commands[index]['command'] ?? '';
+                final description = commands[index]['description'] ?? '';
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('/$name'),
+                  subtitle: description.isEmpty
+                      ? null
+                      : Text(
+                          description,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).listTileTheme.subtitleTextStyle,
+                        ),
+                  onTap: () => Navigator.of(context).pop(name),
+                );
+              },
             ),
           ),
-        );
-      }),
+        ],
+      ),
     );
+    if (mounted && command != null) _sendBotCommand(command);
   }
 
   bool _canCall() {
@@ -5665,13 +5704,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     if (!hasMic || !hasCam) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text((AppLocalizations.of(context)
-                    ?.neobhodimyRazresheniyaNaMikrofonI_224b ??
-                'Fallback')),
-            backgroundColor: Color(0xFFEF4444),
-          ),
+        CustomToast.show(
+          context,
+          (AppLocalizations.of(context)
+                  ?.neobhodimyRazresheniyaNaMikrofonI_224b ??
+              'Fallback'),
+          type: ToastType.warning,
         );
       }
       return;
@@ -5802,7 +5840,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return '$day.$month.${lastSeen.year} • $hour:$minute';
   }
 
+  final _xbAppearanceCache = XbPeerAppearanceCache();
+  (String, XbChatStyle?)? _xbCustomChat;
+  XbChatStyle? get _xbChatStyle {
+    final id = widget.chat.isPersonal ? xbPeerId(_otherUser) : null;
+    return _xbCustomChat?.$1 == id ? _xbCustomChat?.$2 : null;
+  }
+
+  void _updateGroupTypingStatus() {
+    _typingStatus.value = _typingUsers.isEmpty
+        ? null
+        : (
+            text: _typingUsers.values.join(', '),
+            animation: _typingLottiePaths.values.firstOrNull,
+          );
+  }
+
   Widget _buildAppBarSubtitle() {
+    return ValueListenableBuilder(
+      valueListenable: _typingStatus,
+      builder: (context, typing, _) => _buildPresenceLabel(typing),
+    );
+  }
+
+  Widget _buildPresenceLabel(({String text, String? animation})? typing) {
     if (widget.chat.isFavorites || _isDeleted()) {
       return const SizedBox.shrink();
     }
@@ -5817,25 +5878,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         statusText = (AppLocalizations.of(context)?.bot_2712 ?? 'Fallback');
         icon = FontAwesomeIcons.robot;
       } else {
-        if (_typingText != null) {
-          statusText = _typingText!;
-          color = const Color(0xFF38BDF8); // sky blue for typing
-          lottiePath = _activeLottiePath;
+        if (typing != null) {
+          statusText = _xbChatStyle?.text('typing') ?? typing.text;
+          color = const Color(0xFF38BDF8);
+          lottiePath = typing.animation;
         } else {
           statusText = _formatUserStatus(_otherUser);
-          if (statusText ==
-              (AppLocalizations.of(context)?.vSeti_d902 ?? 'Fallback')) {
-            color = const Color(0xE64ADE80); // green for online
-          }
+          final online = statusText == (AppLocalizations.of(context)?.vSeti_d902 ?? 'Fallback');
+          if (online) color = const Color(0xE64ADE80);
+          statusText = _xbChatStyle?.text(online ? 'status_online' : 'status_offline') ?? statusText;
         }
       }
     } else if (widget.chat.isGroup) {
-      if (_typingUsers.isNotEmpty) {
-        statusText = _typingUsers.values.join(', ');
-        color = const Color(0xFF38BDF8); // sky blue for typing
-        lottiePath = _typingLottiePaths.isNotEmpty
-            ? _typingLottiePaths.values.first
-            : null;
+      if (typing != null) {
+        statusText = typing.text;
+        color = const Color(0xFF38BDF8);
+        lottiePath = typing.animation;
       } else {
         final rawMem = _otherUser?['members_count'];
         final membersCount = rawMem is int
@@ -5912,267 +5970,241 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildMessagesList(UserModel? currentUser) {
+  Widget _buildMessagesList(
+    UserModel? currentUser,
+    EdgeInsets overlayInsets,
+  ) {
     if (_localChatId == null) {
-      return Center(
+      return Padding(
+        padding: overlayInsets,
+        child: Center(
           child: Text(
-              (AppLocalizations.of(context)?.chatNeNayden_ba4f ?? 'Fallback'),
-              style: TextStyle(color: context.xaneoTextPrimary)));
+            AppLocalizations.of(context)?.chatNeNayden_ba4f ?? 'Fallback',
+            style: TextStyle(color: context.xaneoTextPrimary),
+          ),
+        ),
+      );
     }
 
-    return StreamBuilder<List<Message>>(
-      stream: _messagesStream,
-      builder: (context, snapshot) {
-        // Prevent full-screen loading spinner flicker when switching/re-subscribing to the stream
-        if (snapshot.connectionState == ConnectionState.waiting &&
-            !snapshot.hasData) {
-          return Center(
-              child: CircularProgressIndicator(color: context.xaneoTextMuted));
-        }
+    return ChatMessageTimeline(
+      messages: _messagesStream,
+      controller: _scrollController,
+      overlayInsets: overlayInsets,
+      loadingHistory: _isHistoryLoading,
+      hasMoreMessages: _hasMoreMessages,
+      onMessagesChanged: _onTimelineMessagesChanged,
+      isRouteCurrent: () => _chatRoute?.isCurrent != false,
+      formatDate: _formatDateSeparator,
+      emptyBuilder: _buildEmptyTimeline,
+      messageBuilder: (context, message) =>
+          _buildMessageRow(context, message, currentUser),
+    );
+  }
 
-        final messages = snapshot.data ?? [];
-        _loadedMessages = messages;
-        if (!identical(_lastFloatingDateMessagesSnapshot, messages)) {
-          _lastFloatingDateMessagesSnapshot = messages;
-          _scheduleFloatingDateUpdate();
-        }
+  void _onTimelineMessagesChanged(List<Message> messages) {
+    _loadedMessages = messages;
+    _scheduleStructuredConfirmationCheck();
+    if (!_isInitialLoadDone && messages.isNotEmpty) {
+      _initialMessageIds.addAll(
+        messages.map((message) => message.serverMessageId),
+      );
+      _isInitialLoadDone = true;
+    }
+  }
 
-        if (messages.isEmpty && _isHistoryLoading) {
-          return Center(
-              child: CircularProgressIndicator(color: context.xaneoTextMuted));
-        }
+  void _scheduleStructuredConfirmationCheck() {
+    _structuredConfirmationTimer?.cancel();
+    final now = DateTime.now();
+    DateTime? next;
+    for (final message in _loadedMessages) {
+      if (!isPendingStructuredMessage(message.serverMessageId)) continue;
+      final deadline = message.timestamp.add(structuredConfirmationTimeout);
+      if (deadline.isAfter(now) && (next == null || deadline.isBefore(next))) {
+        next = deadline;
+      }
+    }
+    if (next == null) return;
+    _structuredConfirmationTimer = Timer(next.difference(now), () {
+      if (!mounted) return;
+      setState(() {});
+      _syncLatestMessages();
+      _scheduleStructuredConfirmationCheck();
+    });
+  }
 
-        if (messages.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                FaIcon(FontAwesomeIcons.lockOpen,
-                    size: 40, color: context.xaneoOverlay(0.2)),
-                SizedBox(height: 12),
-                Text(
-                  (AppLocalizations.of(context)
-                          ?.napishitePervoeSoobschenie_8260 ??
-                      'Fallback'),
-                  style: TextStyle(color: context.xaneoTextMuted, fontSize: 14),
-                ),
-              ],
-            ),
-          );
-        }
-
-        if (!_isInitialLoadDone && messages.isNotEmpty) {
-          _initialMessageIds.addAll(messages.map((m) => m.serverMessageId));
-          _isInitialLoadDone = true;
-        }
-
-        final topPadding = MediaQuery.of(context).padding.top + 64 + 16;
-        final bottomPadding = _messageListBottomPadding(context);
-        final showSpinner = _isHistoryLoading && _hasMoreMessages;
-
-        return NotificationListener<ScrollNotification>(
-          onNotification: (_) {
-            _scheduleFloatingDateUpdate();
-            return false;
-          },
-          child: ListView.builder(
-            key: _messageListKey,
-            controller: _scrollController,
-            padding: EdgeInsets.only(top: topPadding, bottom: bottomPadding),
-            reverse: true, // Newer messages at the bottom
-            itemCount: messages.length + (showSpinner ? 1 : 0),
-            cacheExtent:
-                600, // Кешируем виджеты в пределах 600 пикселей для плавной прокрутки без пересборок
-            itemBuilder: (context, index) {
-              if (index == messages.length) {
-                return const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Center(
-                    child: SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.0,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          Colors.white54,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }
-              final msg = messages[index];
-              final discussion = _discussionTargetForMessage(msg);
-              if (discussion != null) _queueCommentSummary(discussion.postId);
-              final isOrigin =
-                  widget.discussion != null &&
-                  msg.serverMessageId == widget.discussion!.postId.toString();
-              final isChannelPostInGroup =
-                  isOrigin ||
-                  (widget.chat.isGroup &&
-                      msg.messageType == 'channel_post_mirror');
-              final isMe = isOrigin
-                  ? false
-                  : isChannelPostInGroup ||
-                      (!widget.chat.isChannel &&
-                          (msg.senderId == currentUser?.username ||
-                              msg.senderId == currentUser?.id.toString() ||
-                              msg.senderId == 'me'));
-              final mirrorChannelName = isChannelPostInGroup
-                  ? _channelNameForMirror(msg, isOrigin: isOrigin)
-                  : null;
-              final myName = (currentUser?.firstName != null &&
-                      currentUser!.firstName!.isNotEmpty)
-                  ? currentUser.firstName!
-                  : (AppLocalizations.of(context)?.vy_0101 ?? 'Fallback');
-              final otherFirstName =
-                  widget.chat.otherUser?['first_name']?.toString() ??
-                      widget.chat.otherUser?['firstName']?.toString() ??
-                      widget.chat.otherUser?['name']?.toString();
-              final otherName =
-                  (otherFirstName != null && otherFirstName.isNotEmpty)
-                      ? otherFirstName
-                      : widget.chat.name;
-
-              final senderProfile = _userProfiles[msg.senderId];
-              final senderFirstName = senderProfile?['first_name']?.toString();
-              final senderAvatar = senderProfile?['avatar']?.toString();
-              final senderGradient =
-                  senderProfile?['avatar_gradient']?.toString();
-
-              final senderRealName = mirrorChannelName ??
-                  ((isMe || widget.chat.isFavorites)
-                      ? myName
-                      : (widget.chat.isGroup
-                          ? ((senderFirstName != null &&
-                                  senderFirstName.isNotEmpty)
-                              ? senderFirstName
-                              : msg.senderId)
-                          : otherName));
-
-              final bool isNewMessage =
-                  _messagesToAnimate.contains(msg.serverMessageId);
-              final isHighlighted =
-                  msg.serverMessageId == _highlightedMessageId;
-
-              bool showDateSeparator = false;
-              if (index == messages.length - 1) {
-                showDateSeparator = true;
-              } else {
-                final prevMsg =
-                    messages[index + 1]; // Visually above (older message)
-                final messageDate = msg.timestamp.toLocal();
-                final previousDate = prevMsg.timestamp.toLocal();
-                if (messageDate.year != previousDate.year ||
-                    messageDate.month != previousDate.month ||
-                    messageDate.day != previousDate.day) {
-                  showDateSeparator = true;
-                }
-              }
-
-              final messageWidget = AnimatedContainer(
-                duration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : const Duration(milliseconds: 300),
-                color: isHighlighted
-                    ? Colors.indigo.withOpacity(0.24)
-                    : Colors.transparent,
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: NewMessageAnimator(
-                  key: ValueKey('anim_${msg.id}'),
-                  animate: isNewMessage,
-                  animateSize:
-                      msg.replyMarkup == null || msg.replyMarkup!.isEmpty,
-                  onStartAnimating: isNewMessage
-                      ? () {
-                          _messagesToAnimate.remove(msg.serverMessageId);
-                          _animatedMessageIds.add(msg.serverMessageId);
-                        }
-                      : null,
-                  child: MessageBubble(
-                    key: ValueKey('msg_${msg.id}'),
-                    message: msg,
-                    outgoingAttachments:
-                        _outgoingTransfers[msg.serverMessageId],
-                    isMe: isMe,
-                    isGroup: widget.chat.isGroup,
-                    isChannel: widget.chat.isChannel || isOrigin,
-                    isChannelMirror: isChannelPostInGroup,
-                    channelName: mirrorChannelName ?? widget.chat.name,
-                    currentUser: currentUser,
-                    jwtToken: _jwtToken,
-                    senderRealName: senderRealName,
-                    senderAvatar: senderAvatar,
-                    senderGradient: senderGradient,
-                    reactions: _messageReactions[msg.serverMessageId] ?? [],
-                    myId: currentUser?.id?.toString(),
-                    onToggleReaction:
-                        !isOrigin && _messageAllowsUserActions(msg)
-                            ? (emoji) => _toggleReaction(msg, emoji)
-                            : null,
-                    onLongPress: !isOrigin && _messageAllowsUserActions(msg)
-                        ? (messageToOptions) =>
-                            _showMessageContextMenu(messageToOptions)
-                        : null,
-                    onReply: widget.discussion == null &&
-                            !isOrigin &&
-                            _messageAllowsUserActions(msg)
-                        ? (messageToReply) {
-                            setState(() {
-                              _replyingToMessage = messageToReply;
-                            });
-                          }
-                        : null,
-                    suppressReplyQuote: widget.discussion != null &&
-                        (msg.replyToId ==
-                                widget.discussion!.postId.toString() ||
-                            (msg.replyToId != null &&
-                                msg.replyToId ==
-                                    _discussionMirrorId?.toString())),
-                    onTapReplyQuote: (replyServerId) {
-                      _scrollToReplyMessage(replyServerId);
-                    },
-                    onPlayMusicRequested: (selectedUrl) =>
-                        context.read<PlaybackProvider>().playFromPlaylist(
-                          _getMusicPlaylistFromChat(),
-                          selectedUrl: selectedUrl,
-                        ),
-                    onInlineButtonTap: (buttonId, tappedMessage) async {
-                      final serverId = int.tryParse(
-                        tappedMessage.serverMessageId,
-                      );
-                      if (serverId == null)
-                        return 'Сообщение ещё не отправлено';
-                      return _chatService.activateBotCallback(
-                        serverId,
-                        buttonId,
-                      );
-                    },
-                    commentFooter: !widget.chat.isChannel || discussion == null
-                        ? null
-                        : ChannelCommentFooter(
-                            summary: _commentSummaries[discussion.postId],
-                            onOpen: () => _openDiscussion(
-                              discussion.channelId,
-                              discussion.postId,
-                            ),
-                          ),
-                  ),
-                ),
-              );
-
-              if (showDateSeparator) {
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [_buildDateSeparator(msg.timestamp), messageWidget],
-                );
-              }
-
-              return messageWidget;
-            },
+  Widget _buildEmptyTimeline(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          FaIcon(
+            FontAwesomeIcons.lockOpen,
+            size: 40,
+            color: context.xaneoOverlay(0.2),
           ),
-        );
-      },
+          SizedBox(height: 12),
+          Text(
+            _xbChatStyle?.text('empty_title') ??
+                (AppLocalizations.of(
+                      context,
+                    )?.napishitePervoeSoobschenie_8260 ??
+                    'Fallback'),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: _xbChatStyle?.color('text') ?? context.xaneoTextMuted,
+              fontSize: 14,
+            ),
+          ),
+          if (_xbChatStyle?.text('empty_description') case final String detail)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 5),
+              child: Text(
+                detail,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: _xbChatStyle?.color('muted') ?? context.xaneoTextMuted,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessageRow(
+    BuildContext context,
+    Message msg,
+    UserModel? currentUser,
+  ) {
+    final discussion = _discussionTargetForMessage(msg);
+    if (discussion != null) _queueCommentSummary(discussion.postId);
+    final isOrigin =
+        widget.discussion != null &&
+        msg.serverMessageId == widget.discussion!.postId.toString();
+    final isChannelPostInGroup =
+        isOrigin ||
+        (widget.chat.isGroup && msg.messageType == 'channel_post_mirror');
+    final isMe = isOrigin
+        ? false
+        : isChannelPostInGroup ||
+              (!widget.chat.isChannel &&
+                  (msg.senderId == currentUser?.username ||
+                      msg.senderId == currentUser?.id.toString() ||
+                      msg.senderId == 'me'));
+    final mirrorChannelName = isChannelPostInGroup
+        ? _channelNameForMirror(msg, isOrigin: isOrigin)
+        : null;
+    final myName =
+        (currentUser?.firstName != null && currentUser!.firstName!.isNotEmpty)
+        ? currentUser.firstName!
+        : (AppLocalizations.of(context)?.vy_0101 ?? 'Fallback');
+    final otherFirstName =
+        widget.chat.otherUser?['first_name']?.toString() ??
+        widget.chat.otherUser?['firstName']?.toString() ??
+        widget.chat.otherUser?['name']?.toString();
+    final otherName = (otherFirstName != null && otherFirstName.isNotEmpty)
+        ? otherFirstName
+        : widget.chat.name;
+
+    final senderProfile = _userProfiles[msg.senderId];
+    final senderFirstName = senderProfile?['first_name']?.toString();
+    final senderAvatar = senderProfile?['avatar']?.toString();
+    final senderGradient = senderProfile?['avatar_gradient']?.toString();
+
+    final senderRealName =
+        mirrorChannelName ??
+        ((isMe || widget.chat.isFavorites)
+            ? myName
+            : (widget.chat.isGroup
+                  ? ((senderFirstName != null && senderFirstName.isNotEmpty)
+                        ? senderFirstName
+                        : msg.senderId)
+                  : otherName));
+
+    final bool isNewMessage = _messagesToAnimate.contains(msg.serverMessageId);
+    final isHighlighted = msg.serverMessageId == _highlightedMessageId;
+
+    return AnimatedContainer(
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 300),
+      color: isHighlighted
+          ? Colors.indigo.withOpacity(0.24)
+          : Colors.transparent,
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: NewMessageAnimator(
+        key: ValueKey('anim_${msg.id}'),
+        animate: isNewMessage,
+        animateSize: msg.replyMarkup == null || msg.replyMarkup!.isEmpty,
+        onStartAnimating: isNewMessage
+            ? () {
+                _messagesToAnimate.remove(msg.serverMessageId);
+                _animatedMessageIds.add(msg.serverMessageId);
+              }
+            : null,
+        child: MessageBubble(
+          key: ValueKey('msg_${msg.id}'),
+          message: msg,
+          outgoingAttachments: _outgoingTransfers[msg.serverMessageId],
+          isMe: isMe,
+          xbChatStyle: _xbChatStyle,
+          isGroup: widget.chat.isGroup,
+          isChannel: widget.chat.isChannel || isOrigin,
+          isChannelMirror: isChannelPostInGroup,
+          channelName: mirrorChannelName ?? widget.chat.name,
+          currentUser: currentUser,
+          jwtToken: _jwtToken,
+          senderRealName: senderRealName,
+          senderPerson: senderProfile?['name_emojis'] != null
+              ? senderProfile
+              : _storedNamePerson(msg.messageData, '_server_name_author'),
+          senderAvatar: senderAvatar,
+          senderGradient: senderGradient,
+          reactions: _messageReactions[msg.serverMessageId] ?? [],
+          myId: currentUser?.id?.toString(),
+          onToggleReaction: !isOrigin && _messageAllowsUserActions(msg)
+              ? (emoji) => _toggleReaction(msg, emoji)
+              : null,
+          onLongPress: !isOrigin && _messageAllowsUserActions(msg)
+              ? (messageToOptions) => _showMessageContextMenu(messageToOptions)
+              : null,
+          onReply:
+              widget.discussion == null &&
+                  !isOrigin &&
+                  _messageAllowsUserActions(msg)
+              ? (messageToReply) {
+                  setState(() {
+                    _replyingToMessage = messageToReply;
+                  });
+                }
+              : null,
+          suppressReplyQuote:
+              widget.discussion != null &&
+              (msg.replyToId == widget.discussion!.postId.toString() ||
+                  (msg.replyToId != null &&
+                      msg.replyToId == _discussionMirrorId?.toString())),
+          onTapReplyQuote: (replyServerId) {
+            _scrollToReplyMessage(replyServerId);
+          },
+          onPlayMusicRequested: (selectedUrl) =>
+              context.read<PlaybackProvider>().playFromPlaylist(
+                _getMusicPlaylistFromChat(),
+                selectedUrl: selectedUrl,
+              ),
+          onInlineButtonTap: (buttonId, tappedMessage) async {
+            final serverId = int.tryParse(tappedMessage.serverMessageId);
+            if (serverId == null) return 'Сообщение ещё не отправлено';
+            return _chatService.activateBotCallback(serverId, buttonId);
+          },
+          commentFooter: !widget.chat.isChannel || discussion == null
+              ? null
+              : ChannelCommentFooter(
+                  summary: _commentSummaries[discussion.postId],
+                  onOpen: () =>
+                      _openDiscussion(discussion.channelId, discussion.postId),
+                ),
+        ),
+      ),
     );
   }
 
@@ -6284,22 +6316,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  double _messageListBottomPadding(BuildContext context) {
-    final media = MediaQuery.of(context);
-    var padding = 76.0 + media.padding.bottom;
-
-    if (_replyingToMessage != null) padding += 68;
-    if (_attachments.isNotEmpty) padding += 98;
-    if (_isEmojiPickerVisible) {
-      padding += min(
-        _emojiPickerHeight,
-        max(160.0, media.size.height - media.viewInsets.bottom - 140),
-      );
-    }
-
-    return padding;
-  }
-
   void _scrollToReplyMessage(String replyServerId) async {
     setState(() {
       _highlightedMessageId = replyServerId;
@@ -6384,8 +6400,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
+                XbDisplayName(
                   '${AppLocalizations.of(context)?.reply ?? 'Reply'}: $senderName',
+                  dio: context.read<ApiClient?>()?.dio,
+                  person: isMe ? currentUser?.toJson() : _userProfiles[_replyingToMessage!.senderId]
+                      ?? _storedNamePerson(_replyingToMessage!.messageData, '_server_name_author'),
                   style: const TextStyle(
                     color: Color(0xFF60A5FA),
                     fontWeight: FontWeight.bold,
@@ -6644,18 +6663,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           if (_localChatId != null) {
             _sweepEncryptedMessages(_localChatId!);
           }
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(widget.chat.isChannel
-                  ? (AppLocalizations.of(context)
-                          ?.vyUspeshnoPodpisalisNaKanal_9c99 ??
-                      'Fallback')
-                  : (AppLocalizations.of(context)
-                          ?.vyUspeshnoVstupiliVGruppu_61a1 ??
-                      'Fallback')),
-              backgroundColor: const Color(0xFF6366F1),
-              duration: const Duration(seconds: 2),
-            ),
+          CustomToast.show(
+            context,
+            widget.chat.isChannel
+                ? (AppLocalizations.of(context)
+                        ?.vyUspeshnoPodpisalisNaKanal_9c99 ??
+                    'Fallback')
+                : (AppLocalizations.of(context)
+                        ?.vyUspeshnoVstupiliVGruppu_61a1 ??
+                    'Fallback'),
+            type: ToastType.success,
+            duration: const Duration(seconds: 2),
           );
         }
       } else {
@@ -6663,13 +6681,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           setState(() {
             _isJoining = false;
           });
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text((AppLocalizations.of(context)
-                      ?.neUdalosPrisoedinitsyaPoprobuyteEsche_bce5 ??
-                  'Fallback')),
-              backgroundColor: Colors.redAccent,
-            ),
+          CustomToast.show(
+            context,
+            (AppLocalizations.of(context)
+                    ?.neUdalosPrisoedinitsyaPoprobuyteEsche_bce5 ??
+                'Fallback'),
+            type: ToastType.error,
           );
         }
       }
@@ -6707,14 +6724,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             _isMember = false;
             _isJoining = false;
           });
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                  (AppLocalizations.of(context)?.vyOtpisalisOtKanala_7698 ??
-                      'Fallback')),
-              backgroundColor: Colors.grey,
-              duration: Duration(seconds: 2),
-            ),
+          CustomToast.show(
+            context,
+            (AppLocalizations.of(context)?.vyOtpisalisOtKanala_7698 ??
+                'Fallback'),
+            type: ToastType.success,
+            duration: Duration(seconds: 2),
           );
         }
       } else {
@@ -6745,7 +6760,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool get _isSlowModeActive => _slowModeRemainingSeconds > 0;
 
   String get _slowModeTimeLabel {
-    final remaining = _slowModeRemainingSeconds;
+    return _formatSlowModeTime(_slowModeRemainingSeconds);
+  }
+
+  String _formatSlowModeTime(int remaining) {
     final minutes = remaining ~/ 60;
     final seconds = remaining % 60;
     return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
@@ -6762,43 +6780,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
 
-    if (mounted) {
-      setState(() {
-        _slowModeEndsAt = DateTime.now().add(
-          Duration(seconds: durationSeconds),
-        );
-      });
-    }
+    if (!mounted) return;
+    _slowModeCountdown.value = durationSeconds;
+    setState(() {
+      _slowModeEndsAt = DateTime.now().add(Duration(seconds: durationSeconds));
+    });
 
     _slowModeTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
         return;
       }
-      if (_slowModeRemainingSeconds <= 0) {
+      final remaining = _slowModeRemainingSeconds;
+      if (remaining == 0) {
         timer.cancel();
         setState(() => _slowModeEndsAt = null);
       } else {
-        setState(() {});
+        _slowModeCountdown.value = remaining;
       }
     });
   }
 
   void _showSlowModeBlockedMessage() {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            CommunitySettingsLocalizations.of(context).text(
-              'messenger.errors.slowModeWait',
-              params: {'time': _slowModeTimeLabel},
-            ),
-          ),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+    CustomToast.show(
+      context,
+      CommunitySettingsLocalizations.of(context).text(
+        'messenger.errors.slowModeWait',
+        params: {'time': _slowModeTimeLabel},
+      ),
+      type: ToastType.warning,
+      duration: const Duration(seconds: 2),
+    );
   }
 
   Widget _buildSlowModeIndicator() {
@@ -6818,13 +6831,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             color: Colors.white,
           ),
           const SizedBox(width: 4),
-          Text(
-            _slowModeTimeLabel,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              fontFeatures: [FontFeature.tabularFigures()],
+          ValueListenableBuilder<int>(
+            valueListenable: _slowModeCountdown,
+            builder: (context, remaining, _) => Text(
+              _formatSlowModeTime(remaining),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -6841,646 +6857,453 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildInputAreaBody(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x26000000), // 0.15 opacity
-            blurRadius: 25,
-            spreadRadius: -5,
-            offset: Offset(0, 8),
-          ),
-        ],
-        borderRadius: BorderRadius.circular(28),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(28),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                context.xaneoOverlay(0.13),
-                context.xaneoOverlay(0.05),
-              ],
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(child: _buildDraftField(context)),
+        const SizedBox(width: 6),
+        SizedBox.square(
+          dimension: 48,
+          child: Center(child: _buildSendOrRecordButton()),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDraftField(BuildContext context) {
+    return ChatGlassSurface(
+      radius: 28,
+      border: false,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.centerLeft,
+        children: [
+          TextField(
+            controller: _messageController,
+            focusNode: _messageFocusNode,
+            onTap: _closeEmojiPicker,
+            style: TextStyle(
+              color: context.xaneoTextPrimary,
+              fontSize: 15,
+              height: 1.3,
             ),
-          ),
-          child: Stack(
-            clipBehavior: Clip.none,
-            alignment: Alignment.centerLeft,
-            children: [
-              TextField(
-                controller: _messageController,
-                focusNode: _messageFocusNode,
-                onTap: _closeEmojiPicker,
-                style: TextStyle(
-                    color: context.xaneoTextPrimary, fontSize: 15, height: 1.3),
-                maxLines: 3,
-                minLines: 1,
-                textInputAction: TextInputAction.newline,
-                contextMenuBuilder: (context, editableTextState) {
-                  final selection =
-                      editableTextState.textEditingValue.selection;
-                  final List<Widget> items = [];
-
-                  if (editableTextState.cutEnabled) {
-                    items.add(_buildToolbarButton(
-                      icon: FontAwesomeIcons.scissors,
-                      label: (AppLocalizations.of(context)?.vyrezat_a195 ??
-                          'Fallback'),
-                      onTap: () => editableTextState
-                          .cutSelection(SelectionChangedCause.toolbar),
-                    ));
-                  }
-                  if (editableTextState.copyEnabled) {
-                    items.add(_buildToolbarButton(
-                      icon: FontAwesomeIcons.copy,
-                      label: (AppLocalizations.of(context)?.kopirovat_112b ??
-                          'Fallback'),
-                      onTap: () => editableTextState
-                          .copySelection(SelectionChangedCause.toolbar),
-                    ));
-                  }
-                  if (editableTextState.pasteEnabled) {
-                    items.add(_buildToolbarButton(
-                      icon: FontAwesomeIcons.clipboard,
-                      label: (AppLocalizations.of(context)?.vstavit_dcc4 ??
-                          'Fallback'),
-                      onTap: () => editableTextState
-                          .pasteText(SelectionChangedCause.toolbar),
-                    ));
-                  }
-                  if (editableTextState.selectAllEnabled) {
-                    items.add(_buildToolbarButton(
-                      icon: FontAwesomeIcons.squareCheck,
-                      label: (AppLocalizations.of(context)?.vybratVse_4d09 ??
-                          'Fallback'),
-                      onTap: () => editableTextState
-                          .selectAll(SelectionChangedCause.toolbar),
-                    ));
-                  }
-
-                  if (!selection.isCollapsed) {
-                    items.addAll([
-                      _buildToolbarButton(
-                        icon: FontAwesomeIcons.bold,
-                        label: (AppLocalizations.of(context)?.zhirnyy_7774 ??
-                            'Fallback'),
-                        onTap: () =>
-                            _applyFormatting('**', '**', editableTextState),
-                      ),
-                      _buildToolbarButton(
-                        icon: FontAwesomeIcons.italic,
-                        label: (AppLocalizations.of(context)?.kursiv_e0b1 ??
-                            'Fallback'),
-                        onTap: () =>
-                            _applyFormatting('*', '*', editableTextState),
-                      ),
-                      _buildToolbarButton(
-                        icon: FontAwesomeIcons.code,
-                        label: (AppLocalizations.of(context)?.kod_3f34 ??
-                            'Fallback'),
-                        onTap: () =>
-                            _applyFormatting('`', '`', editableTextState),
-                      ),
-                      _buildToolbarButton(
-                        icon: FontAwesomeIcons.strikethrough,
-                        label: (AppLocalizations.of(context)?.zacherknut_02fc ??
-                            'Fallback'),
-                        onTap: () =>
-                            _applyFormatting('~~', '~~', editableTextState),
-                      ),
-                    ]);
-                  }
-
-                  if (items.isEmpty) return const SizedBox.shrink();
-
-                  final List<Widget> rowChildren = [];
-                  for (int i = 0; i < items.length; i++) {
-                    rowChildren.add(items[i]);
-                    if (i < items.length - 1) {
-                      rowChildren.add(_buildToolbarDivider());
-                    }
-                  }
-
-                  return TextSelectionToolbar(
-                    anchorAbove:
-                        editableTextState.contextMenuAnchors.primaryAnchor,
-                    anchorBelow:
-                        editableTextState.contextMenuAnchors.secondaryAnchor ??
-                            editableTextState.contextMenuAnchors.primaryAnchor,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                          child: Container(
-                            constraints: BoxConstraints(
-                              maxWidth: MediaQuery.of(context).size.width - 32,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.85),
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.15),
-                                width: 1,
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.3),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 4),
-                                ),
-                              ],
-                            ),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: rowChildren,
-                              ),
-                            ),
-                          ),
+            maxLines: 3,
+            minLines: 1,
+            textInputAction: TextInputAction.newline,
+            contextMenuBuilder: (context, editableText) {
+              final strings = AppLocalizations.of(context);
+              final selection = editableText.textEditingValue.selection;
+              return XaneoTextSelectionMenu(
+                editableText: editableText,
+                extraActions: !selection.isValid || selection.isCollapsed
+                    ? const []
+                    : [
+                        (
+                          icon: Icons.format_bold,
+                          label: strings?.zhirnyy_7774 ?? 'Bold',
+                          onPressed: () =>
+                              _applyFormatting('**', '**', editableText),
                         ),
-                      ),
-                    ],
-                  );
-                },
-                decoration: InputDecoration(
-                  hintText: (AppLocalizations.of(context)?.soobschenie_8b9b ??
+                        (
+                          icon: Icons.format_italic,
+                          label: strings?.kursiv_e0b1 ?? 'Italic',
+                          onPressed: () =>
+                              _applyFormatting('*', '*', editableText),
+                        ),
+                        (
+                          icon: Icons.code,
+                          label: strings?.kod_3f34 ?? 'Code',
+                          onPressed: () =>
+                              _applyFormatting('`', '`', editableText),
+                        ),
+                        (
+                          icon: Icons.strikethrough_s,
+                          label: strings?.zacherknut_02fc ?? 'Strikethrough',
+                          onPressed: () =>
+                              _applyFormatting('~~', '~~', editableText),
+                        ),
+                      ],
+              );
+            },
+            decoration: InputDecoration(
+              hintText:
+                  _xbChatStyle?.text('input_placeholder') ??
+                  (AppLocalizations.of(context)?.soobschenie_8b9b ??
                       'Fallback'),
-                  hintStyle:
-                      TextStyle(color: context.xaneoTextMuted, fontSize: 15),
-                  filled: true,
-                  fillColor: Colors.transparent,
-                  isDense: true,
-                  contentPadding:
-                      const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(28),
-                    borderSide: BorderSide(
-                      color: context.xaneoDivider,
-                      width: 1,
-                    ),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(28),
-                    borderSide: BorderSide(
-                      color: context.xaneoDivider,
-                      width: 1,
-                    ),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(28),
-                    borderSide: BorderSide(
-                      color: Colors.white.withValues(alpha: 0.25),
-                      width: 1,
-                    ),
-                  ),
-                  prefixIcon: Padding(
-                    padding:
-                        const EdgeInsets.only(left: 8, right: 4, bottom: 2),
-                    child: Align(
-                      alignment: Alignment.center,
-                      widthFactor: 1.0,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(22),
-                        onTap: _toggleEmojiPicker,
-                        child: Padding(
-                          padding: const EdgeInsets.all(4.0),
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 160),
-                            child: FaIcon(
-                              _isEmojiPickerVisible
-                                  ? FontAwesomeIcons.keyboard
-                                  : FontAwesomeIcons.faceSmile,
-                              key: ValueKey(_isEmojiPickerVisible),
-                              color: Colors.white.withValues(alpha: 0.55),
-                              size: 20,
-                            ),
-                          ),
+              hintStyle: TextStyle(color: context.xaneoTextMuted, fontSize: 15),
+              filled: true,
+              fillColor: Colors.transparent,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                vertical: 14,
+                horizontal: 12,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(28),
+                borderSide: BorderSide(color: context.xaneoDivider, width: 1),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(28),
+                borderSide: BorderSide(color: context.xaneoDivider, width: 1),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(28),
+                borderSide: BorderSide(
+                  color: context.xaneoOverlay(0.23),
+                  width: 1,
+                ),
+              ),
+              prefixIcon: Padding(
+                padding: const EdgeInsets.only(left: 8, right: 4, bottom: 2),
+                child: Align(
+                  alignment: Alignment.center,
+                  widthFactor: 1.0,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(22),
+                    onTap: _toggleEmojiPicker,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4.0),
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 160),
+                        child: FaIcon(
+                          _isEmojiPickerVisible
+                              ? FontAwesomeIcons.keyboard
+                              : FontAwesomeIcons.faceSmile,
+                          key: ValueKey(_isEmojiPickerVisible),
+                          color: context.xaneoTextSecondary,
+                          size: 20,
                         ),
                       ),
                     ),
                   ),
-                  prefixIconConstraints: const BoxConstraints(
-                    minWidth: 36,
-                    minHeight: 36,
-                  ),
-                  suffixIcon: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_isSlowModeActive) ...[
-                        _buildSlowModeIndicator(),
-                        const SizedBox(width: 4),
-                      ],
-                      if (_botCommands.isNotEmpty) ...[
-                        Tooltip(
-                          message: 'Команды бота',
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(22),
-                              onTap: _showBotCommandsMenu,
-                              child: Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Transform.rotate(
-                                  angle: pi / 6,
-                                  child: FaIcon(
-                                    FontAwesomeIcons.slash,
-                                    color: Colors.white.withValues(alpha: 0.65),
-                                    size: 17,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                      ],
-                      // 1. Attach Button
-                      Material(
+                ),
+              ),
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: 36,
+                minHeight: 36,
+              ),
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_isSlowModeActive) ...[
+                    _buildSlowModeIndicator(),
+                    const SizedBox(width: 4),
+                  ],
+                  if (_botCommands.isNotEmpty) ...[
+                    Tooltip(
+                      message: 'Команды бота',
+                      child: Material(
                         color: Colors.transparent,
                         child: InkWell(
                           borderRadius: BorderRadius.circular(22),
-                          onTap: _isSlowModeActive
-                              ? _showSlowModeBlockedMessage
-                              : _showAttachmentMenu,
+                          onTap: _showBotCommandsMenu,
                           child: Padding(
-                            padding: const EdgeInsets.all(8.0),
-                            child: FaIcon(
-                              FontAwesomeIcons.plus,
-                              color: Colors.white.withValues(
-                                alpha: _isSlowModeActive ? 0.28 : 0.65,
+                            padding: const EdgeInsets.all(8),
+                            child: Transform.rotate(
+                              angle: pi / 6,
+                              child: FaIcon(
+                                FontAwesomeIcons.slash,
+                                color: context.xaneoTextSecondary,
+                                size: 17,
                               ),
-                              size: 18,
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      // 2. Dynamic Send / Mic Button
-                      Padding(
-                        padding:
-                            const EdgeInsets.only(right: 6, bottom: 2, top: 2),
-                        child: ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _messageController,
-                          builder: (context, value, child) {
-                            final hasText = value.text.trim().isNotEmpty ||
-                                _attachments.isNotEmpty;
-                            return AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 200),
-                              transitionBuilder:
-                                  (Widget child, Animation<double> animation) {
-                                return ScaleTransition(
-                                    scale: animation, child: child);
-                              },
-                              child: hasText
-                                  ? GestureDetector(
-                                      key: const ValueKey('send'),
-                                      onLongPress: _showScheduledMenu,
-                                      onSecondaryTap: _showScheduledMenu,
-                                      onTap: _isSlowModeActive
-                                          ? _showSlowModeBlockedMessage
-                                          : _sendMessage,
-                                      child: Container(
-                                        width: 38,
-                                        height: 38,
-                                        decoration: BoxDecoration(
-                                          color: _isSlowModeActive
-                                              ? Colors.white.withValues(
-                                                  alpha: 0.12,
-                                                )
-                                              : Colors.white,
-                                          shape: BoxShape.circle,
-                                          boxShadow: [
-                                            if (!_isSlowModeActive)
-                                              BoxShadow(
-                                                color: Colors.white
-                                                    .withValues(alpha: 0.2),
-                                                blurRadius: 10,
-                                                offset: const Offset(0, 3),
-                                              ),
-                                          ],
-                                        ),
-                                        child: Center(
-                                          child: FaIcon(
-                                            FontAwesomeIcons.arrowUp,
-                                            color: _isSlowModeActive
-                                                ? Colors.white.withValues(
-                                                    alpha: 0.3,
-                                                  )
-                                                : Colors.black,
-                                            size: 16,
-                                          ),
-                                        ),
-                                      ),
-                                    )
-                                  : GestureDetector(
-                                      key: const ValueKey('mic_video_toggle'),
-                                      onSecondaryTap: _showScheduledMenu,
-                                      onLongPressStart: _isSlowModeActive
-                                          ? null
-                                          : (_) async {
-                                              _isHoldingButton = true;
-                                              if (_isVoiceMode) {
-                                                await _startRecording();
-                                              } else {
-                                                await _startVideoRecording();
-                                              }
-                                            },
-                                      onLongPressMoveUpdate: _isSlowModeActive
-                                          ? null
-                                          : (details) {
-                                              if (_isVoiceMode &&
-                                                  _isRecording) {
-                                                setState(() {
-                                                  _dragOffset = details
-                                                      .offsetFromOrigin.dx
-                                                      .clamp(-120.0, 0.0);
-                                                });
-                                                if (_dragOffset < -100) {
-                                                  _isHoldingButton = false;
-                                                  _cancelRecording();
-                                                }
-                                              } else if (!_isVoiceMode &&
-                                                  _isRecordingVideo) {
-                                                setState(() {
-                                                  _dragOffset = details
-                                                      .offsetFromOrigin.dx
-                                                      .clamp(-120.0, 0.0);
-                                                });
-                                                if (_dragOffset < -100) {
-                                                  _isHoldingButton = false;
-                                                  _cancelVideoRecording();
-                                                }
-                                              }
-                                            },
-                                      onLongPressEnd: _isSlowModeActive
-                                          ? null
-                                          : (_) async {
-                                              _isHoldingButton = false;
-                                              if (_isVoiceMode &&
-                                                  _isRecording) {
-                                                await _stopAndSendRecording();
-                                              } else if (!_isVoiceMode &&
-                                                  _isRecordingVideo) {
-                                                await _stopAndSendVideoRecording();
-                                              }
-                                            },
-                                      onLongPressCancel: _isSlowModeActive
-                                          ? null
-                                          : () async {
-                                              _isHoldingButton = false;
-                                              if (_isVoiceMode) {
-                                                await _cancelRecording();
-                                              } else {
-                                                await _cancelVideoRecording();
-                                              }
-                                            },
-                                      onTap: () {
-                                        if (_isSlowModeActive) {
-                                          _showSlowModeBlockedMessage();
-                                          return;
-                                        }
-                                        setState(() {
-                                          _isVoiceMode = !_isVoiceMode;
-                                        });
-                                      },
-                                      child: AnimatedContainer(
-                                        duration:
-                                            const Duration(milliseconds: 200),
-                                        width:
-                                            (_isRecording || _isRecordingVideo)
-                                                ? 42
-                                                : 38,
-                                        height:
-                                            (_isRecording || _isRecordingVideo)
-                                                ? 42
-                                                : 38,
-                                        decoration: BoxDecoration(
-                                          color: _isSlowModeActive
-                                              ? Colors.white.withValues(
-                                                  alpha: 0.06,
-                                                )
-                                              : (_isRecording ||
-                                                      _isRecordingVideo)
-                                                  ? Colors.red
-                                                  : Colors.white
-                                                      .withValues(alpha: 0.1),
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: Center(
-                                          child: AnimatedSwitcher(
-                                            duration: const Duration(
-                                                milliseconds: 300),
-                                            transitionBuilder: (Widget child,
-                                                Animation<double> animation) {
-                                              return RotationTransition(
-                                                turns: child.key ==
-                                                        const ValueKey('mic')
-                                                    ? Tween<double>(
-                                                            begin: 0.15,
-                                                            end: 0.0)
-                                                        .animate(animation)
-                                                    : Tween<double>(
-                                                            begin: -0.15,
-                                                            end: 0.0)
-                                                        .animate(animation),
-                                                child: ScaleTransition(
-                                                  scale: animation,
-                                                  child: FadeTransition(
-                                                    opacity: animation,
-                                                    child: child,
-                                                  ),
-                                                ),
-                                              );
-                                            },
-                                            child: FaIcon(
-                                              _isVoiceMode
-                                                  ? FontAwesomeIcons.microphone
-                                                  : FontAwesomeIcons.video,
-                                              key: ValueKey(_isVoiceMode
-                                                  ? 'mic'
-                                                  : 'video'),
-                                              color: Colors.white.withValues(
-                                                alpha:
-                                                    _isSlowModeActive ? 0.3 : 1,
-                                              ),
-                                              size: (_isRecording ||
-                                                      _isRecordingVideo)
-                                                  ? 18
-                                                  : 16,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                            );
-                          },
+                    ),
+                    const SizedBox(width: 2),
+                  ],
+                  Tooltip(
+                    message: AppLocalizations.of(context)?.addAttachment ??
+                        'Add attachment',
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(22),
+                        onTap: _isSlowModeActive
+                            ? _showSlowModeBlockedMessage
+                            : _showAttachmentMenu,
+                        child: Padding(
+                          padding: const EdgeInsets.all(8.0),
+                          child: FaIcon(
+                            FontAwesomeIcons.plus,
+                            color: _isSlowModeActive
+                                ? context.xaneoTextMuted
+                                : context.xaneoTextSecondary,
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              suffixIconConstraints: BoxConstraints(
+                minWidth: 42,
+                minHeight: 44,
+              ),
+            ),
+          ),
+          if (_isRecording)
+            Positioned(
+              left: 4,
+              top: 4,
+              bottom: 4,
+              right: 42,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(24),
+                child: Container(
+                  color: const Color(0xFF161618),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      const _BlinkingRedDot(),
+                      const SizedBox(width: 10),
+                      _buildRecordingTimer(
+                        const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      _buildRecordingDragHint(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.chevron_left,
+                              color: Colors.white.withValues(alpha: 0.5),
+                              size: 16,
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              (AppLocalizations.of(
+                                    context,
+                                  )?.smahniteDlyaOtmeny_e976 ??
+                                  'Fallback'),
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.5),
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                  suffixIconConstraints: BoxConstraints(
-                    minWidth: 80,
-                    minHeight: 44,
+                ),
+              ),
+            ),
+          if (_isRecordingVideo)
+            Positioned(
+              left: 4,
+              top: 4,
+              bottom: 4,
+              right: 42,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(24),
+                child: Container(
+                  color: const Color(0xFF161618),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      const _BlinkingRedDot(),
+                      const SizedBox(width: 10),
+                      _buildRecordingTimer(
+                        const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      _buildRecordingDragHint(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.chevron_left,
+                              color: Colors.white.withValues(alpha: 0.5),
+                              size: 16,
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              (AppLocalizations.of(
+                                    context,
+                                  )?.smahniteDlyaOtmeny_e976 ??
+                                  'Fallback'),
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.5),
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-              if (_isRecording)
-                Positioned(
-                  left: 4,
-                  top: 4,
-                  bottom: 4,
-                  right: 80,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(24),
-                    child: Container(
-                      color: const Color(0xFF161618),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Row(
-                        children: [
-                          const _BlinkingRedDot(),
-                          const SizedBox(width: 10),
-                          Text(
-                            _formatRecordingDuration(_recordingDurationSeconds),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const Spacer(),
-                          Transform.translate(
-                            offset: Offset(_dragOffset, 0),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.chevron_left,
-                                  color: Colors.white.withValues(alpha: 0.5),
-                                  size: 16,
-                                ),
-                                const SizedBox(width: 2),
-                                Text(
-                                  (AppLocalizations.of(context)
-                                          ?.smahniteDlyaOtmeny_e976 ??
-                                      'Fallback'),
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.5),
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              if (_isRecordingVideo)
-                Positioned(
-                  left: 4,
-                  top: 4,
-                  bottom: 4,
-                  right: 80,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(24),
-                    child: Container(
-                      color: const Color(0xFF161618),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Row(
-                        children: [
-                          const _BlinkingRedDot(),
-                          const SizedBox(width: 10),
-                          Text(
-                            _formatRecordingDuration(
-                                _videoRecordingDurationSeconds.toInt()),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const Spacer(),
-                          Transform.translate(
-                            offset: Offset(_dragOffset, 0),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.chevron_left,
-                                  color: Colors.white.withValues(alpha: 0.5),
-                                  size: 16,
-                                ),
-                                const SizedBox(width: 2),
-                                Text(
-                                  (AppLocalizations.of(context)
-                                          ?.smahniteDlyaOtmeny_e976 ??
-                                      'Fallback'),
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.5),
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
+            ),
+        ],
       ),
     );
   }
 
-  Widget _buildToolbarButton({
-    required FaIconData icon,
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              FaIcon(icon, color: Colors.white, size: 16),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
+  Widget _buildSendOrRecordButton() {
+    return ValueListenableBuilder<bool>(
+      valueListenable: _canSendDraft,
+      builder: (context, value, child) {
+        final hasText = value || _attachments.isNotEmpty;
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 200),
+          transitionBuilder: (Widget child, Animation<double> animation) {
+            return ScaleTransition(scale: animation, child: child);
+          },
+          child: hasText
+              ? GestureDetector(
+                  key: const ValueKey('send'),
+                  onLongPress: _showScheduledMenu,
+                  onSecondaryTap: _showScheduledMenu,
+                  onTap: _isSlowModeActive
+                      ? _showSlowModeBlockedMessage
+                      : _sendMessage,
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: _isSlowModeActive
+                          ? context.xaneoOverlay(0.12)
+                          : Colors.white,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Center(
+                      child: FaIcon(
+                        FontAwesomeIcons.arrowUp,
+                        color: _isSlowModeActive
+                            ? Colors.white.withValues(alpha: 0.3)
+                            : Colors.black,
+                        size: 19,
+                      ),
+                    ),
+                  ),
+                )
+              : GestureDetector(
+                  key: const ValueKey('mic_video_toggle'),
+                  onSecondaryTap: _showScheduledMenu,
+                  onLongPressStart: _isSlowModeActive
+                      ? null
+                      : (_) async {
+                          _isHoldingButton = true;
+                          if (_isVoiceMode) {
+                            await _startRecording();
+                          } else {
+                            await _startVideoRecording();
+                          }
+                        },
+                  onLongPressMoveUpdate: _isSlowModeActive
+                      ? null
+                      : (details) {
+                          if (_isVoiceMode && _isRecording) {
+                            _recordingDrag.value = details.offsetFromOrigin.dx
+                                .clamp(-120.0, 0.0);
+                            if (_recordingDrag.value < -100) {
+                              _isHoldingButton = false;
+                              _cancelRecording();
+                            }
+                          } else if (!_isVoiceMode && _isRecordingVideo) {
+                            _recordingDrag.value = details.offsetFromOrigin.dx
+                                .clamp(-120.0, 0.0);
+                            if (_recordingDrag.value < -100) {
+                              _isHoldingButton = false;
+                              _cancelVideoRecording();
+                            }
+                          }
+                        },
+                  onLongPressEnd: _isSlowModeActive
+                      ? null
+                      : (_) async {
+                          _isHoldingButton = false;
+                          if (_isVoiceMode && _isRecording) {
+                            await _stopAndSendRecording();
+                          } else if (!_isVoiceMode && _isRecordingVideo) {
+                            await _stopAndSendVideoRecording();
+                          }
+                        },
+                  onLongPressCancel: _isSlowModeActive
+                      ? null
+                      : () async {
+                          _isHoldingButton = false;
+                          if (_isVoiceMode) {
+                            await _cancelRecording();
+                          } else {
+                            await _cancelVideoRecording();
+                          }
+                        },
+                  onTap: () {
+                    if (_isSlowModeActive) {
+                      _showSlowModeBlockedMessage();
+                      return;
+                    }
+                    setState(() {
+                      _isVoiceMode = !_isVoiceMode;
+                    });
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    width: (_isRecording || _isRecordingVideo) ? 48 : 44,
+                    height: (_isRecording || _isRecordingVideo) ? 48 : 44,
+                    decoration: BoxDecoration(
+                      color: _isSlowModeActive
+                          ? context.xaneoOverlay(0.06)
+                          : (_isRecording || _isRecordingVideo)
+                          ? Colors.red
+                          : context.xaneoOverlay(0.10),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Center(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 300),
+                        transitionBuilder:
+                            (Widget child, Animation<double> animation) {
+                              return RotationTransition(
+                                turns: child.key == const ValueKey('mic')
+                                    ? Tween<double>(
+                                        begin: 0.15,
+                                        end: 0.0,
+                                      ).animate(animation)
+                                    : Tween<double>(
+                                        begin: -0.15,
+                                        end: 0.0,
+                                      ).animate(animation),
+                                child: ScaleTransition(
+                                  scale: animation,
+                                  child: FadeTransition(
+                                    opacity: animation,
+                                    child: child,
+                                  ),
+                                ),
+                              );
+                            },
+                        child: FaIcon(
+                          _isVoiceMode
+                              ? FontAwesomeIcons.microphone
+                              : FontAwesomeIcons.video,
+                          key: ValueKey(_isVoiceMode ? 'mic' : 'video'),
+                          color: _isRecording || _isRecordingVideo
+                              ? Colors.white
+                              : (_isSlowModeActive
+                                    ? context.xaneoTextMuted
+                                    : context.xaneoTextPrimary),
+                          size: (_isRecording || _isRecordingVideo) ? 18 : 16,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildToolbarDivider() {
-    return Container(
-      width: 1,
-      height: 18,
-      color: Colors.white.withOpacity(0.12),
-      margin: const EdgeInsets.symmetric(horizontal: 2),
+        );
+      },
     );
   }
 
@@ -7670,60 +7493,65 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _setCurrentChatPinned(bool isPinned) async {
-    final success = await _chatService.pinChat(widget.chat.id, isPinned);
-    if (!mounted) return;
-    if (!success) {
-      _showCurrentChatActionError();
-      return;
-    }
-    await _localChatRepo.updateChatSettings(
-      widget.chat.id,
+    final id = widget.chat.id;
+    final success = await _localChatRepo.setChatSettings(
+      id,
       isPinned: isPinned,
+      sync: () => _chatService.pinChat(id, isPinned),
     );
-    if (mounted) setState(() => _isChatPinned = isPinned);
+    if (!mounted) return;
+    if (success) {
+      setState(() => _isChatPinned = isPinned);
+    } else {
+      _showCurrentChatActionError();
+    }
   }
 
   Future<void> _setCurrentChatMuted(bool isMuted) async {
-    final success = await _chatService.muteChat(widget.chat.id, isMuted);
-    if (!mounted) return;
-    if (!success) {
-      _showCurrentChatActionError();
-      return;
-    }
-    await _localChatRepo.updateChatSettings(
-      widget.chat.id,
+    final id = widget.chat.id;
+    final success = await _localChatRepo.setChatSettings(
+      id,
       isMuted: isMuted,
+      sync: () => _chatService.muteChat(id, isMuted),
     );
-    if (mounted) setState(() => _isChatMuted = isMuted);
+    if (!mounted) return;
+    if (success) {
+      setState(() => _isChatMuted = isMuted);
+    } else {
+      _showCurrentChatActionError();
+    }
   }
 
   Future<void> _setCurrentChatArchived(bool isArchived) async {
-    final success = await _chatService.archiveChat(widget.chat.id, isArchived);
+    final id = widget.chat.id;
+    final success = await _localChatRepo.setChatArchived(
+      id,
+      isArchived,
+      sync: (archived) => _chatService.archiveChat(id, archived),
+      optimistic: false,
+    );
     if (!mounted) return;
-    if (!success) {
+    if (success) {
+      _closeChat();
+    } else {
       _showCurrentChatActionError();
-      return;
     }
+  }
 
-    await _localChatRepo.updateArchiveStatus(widget.chat.id, isArchived);
-    if (isArchived) {
-      await _localChatRepo.updateChatSettings(
-        widget.chat.id,
-        isPinned: false,
-        isMuted: true,
-      );
+  void _closeChat() {
+    final close = widget.onClose;
+    if (close == null) {
+      Navigator.of(context).pop();
+    } else {
+      close();
     }
-    if (mounted) Navigator.of(context).pop();
   }
 
   void _showCurrentChatActionError() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          AppLocalizations.of(context)?.serverError ?? 'Server error',
-        ),
-        backgroundColor: AppStyles.errorColor,
-      ),
+    CustomToast.show(
+      context,
+      AppLocalizations.of(context)?.serverError ?? 'Server error',
+      type: ToastType.error,
     );
   }
 
@@ -7894,7 +7722,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return items;
   }
 
-  void _toggleReaction(Message message, String emoji) {
+  Future<void> _toggleReaction(Message message, String emoji) async {
     if (!_messageAllowsUserActions(message)) return;
     final currentUser = context.read<AuthProvider>().user;
     final myId = currentUser?.id;
@@ -7911,57 +7739,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     final isRemove = existingIndex != -1;
 
-    // 1. Оптимистичное обновление UI
-    setState(() {
-      if (isRemove) {
-        reactions.removeAt(existingIndex);
-      } else {
-        reactions.add({
-          'user_id': myId,
-          'user_username': currentUser.username,
-          'user_first_name': currentUser.firstName ?? currentUser.username,
-          'user_avatar': currentUser.avatar ?? '',
-          'user_avatar_gradient': currentUser.avatarGradient ?? '',
-          'emoji': emoji,
-          'created_at': DateTime.now().toIso8601String(),
-        });
-      }
-      _messageReactions[key] = reactions;
-    });
-    _saveCachedReactions();
-
     final parsedServerMsgId = int.tryParse(message.serverMessageId);
     final msgId = parsedServerMsgId ?? message.id;
     final chatIdParsed = int.tryParse(widget.chat.id);
 
-    // 2. Отправка через WebSocket с полными параметрами
-    _chatWebSocketService.send({
+    final sent = await _chatWebSocketService.send({
       'type': isRemove ? 'remove_reaction' : 'add_reaction',
       'action': isRemove ? 'remove' : 'add',
       'message_id': msgId,
       'chat_id': chatIdParsed ?? widget.chat.id,
       'emoji': emoji,
     });
-
-    // 3. Fallback через REST API
-    try {
-      final apiClient = context.read<ApiClient>();
-      () async {
-        try {
-          if (isRemove) {
-            await apiClient.delete(
-              '/chats/${widget.chat.id}/messages/$msgId/reactions/',
-              data: {'emoji': emoji},
-            );
-          } else {
-            await apiClient.post(
-              '/chats/${widget.chat.id}/messages/$msgId/reactions/',
-              data: {'emoji': emoji},
-            );
-          }
-        } catch (_) {}
-      }();
-    } catch (_) {}
+    if (!sent && mounted) {
+      CustomToast.show(
+        context,
+        'Не удалось отправить реакцию.',
+        type: ToastType.error,
+      );
+    }
   }
 
   Set<String> _getMyReactionEmojis(Message message) {
@@ -7996,6 +7791,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       message: message,
       myReactionEmojis: myReactionEmojis,
       canReply: widget.discussion == null,
+      onEdit: _canEditStructured(message) ? () => _editStructuredMessage(message) : null,
       onSelectEmoji: (emoji) => _toggleReaction(message, emoji),
       onReply: (msg) {
         setState(() {
@@ -8008,6 +7804,159 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ),
       onShowFullEmojiPicker: (msg) => _showFullEmojiPicker(msg),
     );
+  }
+
+  bool _canEditStructured(Message message) {
+    if (!isStructuredMessageType(message.messageType) ||
+        !_isMember ||
+        widget.discussion != null ||
+        int.tryParse(message.serverMessageId) == null) return false;
+    final user = context.read<AuthProvider>().user;
+    return user != null &&
+        (message.senderId == user.id.toString() || message.senderId == user.username);
+  }
+
+  Uri _structuredEndpoint(ApiClient api, int id) =>
+      Uri.parse(api.dio.options.baseUrl).resolve('/api/v1/structured-messages/$id/');
+
+  Future<Map<String, dynamic>> _getStructuredSnapshot(ApiClient api, int id) async {
+    final response = await api.dio.getUri(_structuredEndpoint(api, id));
+    return xbTodoMap(response.data);
+  }
+
+  Future<void> _applyStructuredSnapshot(
+    Map<String, dynamic> snapshot, {
+    String? plaintext,
+  }) async {
+    final source = xbTodoMap(snapshot['message']);
+    final id = source['id']?.toString();
+    final uuid = source['message_id']?.toString();
+    final type = source['message_type'];
+    final version = snapshot['version']?.toString();
+    final incomingVersion = DateTime.tryParse(version ?? '');
+    final chatId = widget.chat.id;
+    final localId = _localChatId;
+    if (!mounted || localId == null || id == null || !isStructuredMessageType(type) ||
+        incomingVersion == null || !_areSameChat(source['chat_id']?.toString(), chatId)) return;
+
+    final crypto = context.read<CryptoService>();
+    final repo = _localChatRepo;
+    Future<Message?> findCurrent() async {
+      final messages = await repo.getMessagesByServerIds([id]);
+      if (messages.isNotEmpty) return messages.first;
+      return uuid == null ? null : repo.getMessageByMessageId(uuid);
+    }
+
+    bool canApply(Message? current) {
+      if (!mounted || current?.chatId != localId || current?.messageType != type ||
+          !_areSameChat(chatId, widget.chat.id)) return false;
+      final cachedVersion = _storedStructuredVersion(current);
+      return cachedVersion == null || incomingVersion.isAfter(cachedVersion);
+    }
+
+    if (!canApply(await findCurrent())) return;
+    final encrypted = (source['encrypted_content'] ?? source['encrypted_text'])?.toString();
+    if (plaintext == null && encrypted != null) {
+      plaintext = await crypto.decryptChatMessage(encrypted, chatId, message: source);
+    }
+    if (xbTodoMap(plaintext)['type'] != type) return;
+
+    // Recheck the cached version after decrypting and only update an existing row.
+    final current = await findCurrent();
+    if (!canApply(current)) return;
+    final completion = source['completion_status'];
+    final counts = _pollCounts(source);
+    await repo.updateMessageCompanion(MessagesCompanion(
+      id: Value(current!.id),
+      textContent: Value(plaintext!),
+      fileUrl: Value(current.fileUrl == null ? null : plaintext),
+      messageData: Value(_formatMessageData({...source, 'updated_at': version})),
+      completionStatus: completion is Map ? Value(jsonEncode(completion)) : const Value.absent(),
+      votesByOption: counts == null ? const Value.absent() : Value(counts),
+      userVotes: _pollSelection(source),
+    ));
+  }
+
+  Future<void> _editStructuredMessage(Message message) async {
+    if (!mounted || _editingStructuredMessage || !_canEditStructured(message)) return;
+    _editingStructuredMessage = true;
+    final api = context.read<ApiClient>();
+    final crypto = context.read<CryptoService>();
+    final chatId = widget.chat.id;
+    final id = int.parse(message.serverMessageId);
+    final genericError = structuredMessageText(context, 'structuredEdit.error');
+    final conflict = structuredMessageText(context, 'structuredEdit.conflict');
+    final voted = structuredMessageText(context, 'structuredEdit.voted');
+
+    try {
+      final snapshot = await _getStructuredSnapshot(api, id);
+      final source = xbTodoMap(snapshot['message']);
+      final version = snapshot['version']?.toString();
+      final type = message.messageType;
+      if (snapshot['can_edit'] != true || version == null ||
+          source['id']?.toString() != '$id' || source['message_type'] != type ||
+          !_areSameChat(source['chat_id']?.toString(), chatId)) {
+        throw StateError('Cannot edit structured message');
+      }
+      final encrypted = (source['encrypted_content'] ?? source['encrypted_text'])?.toString();
+      if (encrypted == null) throw StateError('Missing encrypted content');
+      final plaintext = await crypto.decryptChatMessage(encrypted, chatId, message: source);
+      final content = xbTodoMap(plaintext);
+      if (content['type'] != type) throw StateError('Cannot decrypt structured message');
+      if (!mounted || !_areSameChat(chatId, widget.chat.id) ||
+          ModalRoute.of(context)?.isCurrent == false) return;
+
+      Future<String?> save(String heading, Map<String, dynamic> content,
+          String configKey, Map<String, dynamic> config) async {
+        try {
+          final plaintext = jsonEncode(content);
+          final body = await crypto.encryptMessage(plaintext, chatId);
+          final encryptedHeading = await crypto.encryptMessage(heading, chatId);
+          if (body == null || encryptedHeading == null) return genericError;
+          final response = await api.dio.postUri(_structuredEndpoint(api, id), data: {
+            'version': version,
+            'encrypted_content': body,
+            'encrypted_heading': encryptedHeading,
+            configKey: config,
+          });
+          final updated = xbTodoMap(response.data);
+          if (updated['message'] is! Map || updated['version'] == null) return genericError;
+          if (mounted) await _applyStructuredSnapshot(updated, plaintext: plaintext);
+          return null;
+        } on DioException catch (error) {
+          final code = xbTodoMap(error.response?.data)['code'];
+          if (code == 'structured_conflict') return conflict;
+          if (code == 'structured_poll_voted') return voted;
+          return genericError;
+        } catch (_) {
+          return genericError;
+        }
+      }
+
+      if (type == 'poll') {
+        final pollState = xbTodoMap(source['poll_state']);
+        final draft = PollDraft.fromContent(content, state: pollState);
+        final counts = xbTodoMap(pollState['votes_by_option'] ?? source['votes_by_option']);
+        await CreatePollModal.show(
+          context,
+          initial: draft,
+          hasVotes: counts.values.any((count) => count is num && count > 0),
+          onSave: (draft) => save(draft.question, draft.toContent(), 'poll_config', draft.toConfig()),
+        );
+      } else {
+        final draft = XbTodoDraft.fromContent(content, xbTodoMap(source['todo_assignees']));
+        await showXbTodoComposer(
+          context, api.dio, chatId,
+          supportsAssignment: _supportsTodoAssignment,
+          initial: draft,
+          onSave: (draft) => save(draft.title, xbTodoPayload(draft), 'todo_config', draft.toConfig()),
+        );
+      }
+    } catch (_) {
+      if (mounted) CustomToast.show(context, genericError, type: ToastType.error);
+    } finally {
+      _editingStructuredMessage = false;
+    }
   }
 
   Future<List<Map<String, dynamic>>> _loadForwardTargets() async {
@@ -8138,6 +8087,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     FullEmojiPickerModal.show(
       context: context,
+      dio: context.read<ApiClient>().dio,
       myReactionEmojis: myReactionEmojis,
       onSelectEmoji: (emoji) => _toggleReaction(message, emoji),
     );
@@ -8146,13 +8096,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void _handleMenuAction(String value) {
     switch (value) {
       case 'search':
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text((AppLocalizations.of(context)
-                    ?.poiskSoobscheniyVremennoNedostupenV_4443 ??
-                'Fallback')),
-            backgroundColor: Color(0xFF1E1E22),
-          ),
+        CustomToast.show(
+          context,
+          (AppLocalizations.of(context)
+                  ?.poiskSoobscheniyVremennoNedostupenV_4443 ??
+              'Fallback'),
+          type: ToastType.warning,
         );
         break;
       case 'clear':
@@ -8162,13 +8111,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _confirmDeleteChat();
         break;
       case 'report':
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text((AppLocalizations.of(context)
-                    ?.zhalobaOtpravlenaModeratoram_4547 ??
-                'Fallback')),
-            backgroundColor: Colors.green,
-          ),
+        CustomToast.show(
+          context,
+          (AppLocalizations.of(context)?.zhalobaOtpravlenaModeratoram_4547 ??
+              'Fallback'),
+          type: ToastType.success,
         );
         break;
       case 'edit':
@@ -8260,23 +8207,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                '${AppLocalizations.of(context)?.clearHistory ?? 'Clear history'}: "${localizedChatName(context, widget.chat)}"'),
-            backgroundColor: Colors.green,
-          ),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.clearHistory ?? 'Clear history'}: "${localizedChatName(context, widget.chat)}"',
+          type: ToastType.success,
         );
       }
     } catch (e) {
       debugPrint('Error clearing chat history: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                '${AppLocalizations.of(context)?.clearHistory ?? 'Clear history'}: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.clearHistory ?? 'Clear history'}: $e',
+          type: ToastType.error,
         );
       }
     }
@@ -8323,56 +8266,33 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await _localChatRepo.deleteChatByServerId(widget.chat.id);
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                '${AppLocalizations.of(context)?.deleteChat ?? 'Delete chat'}: "${localizedChatName(context, widget.chat)}"'),
-            backgroundColor: Colors.green,
-          ),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.deleteChat ?? 'Delete chat'}: "${localizedChatName(context, widget.chat)}"',
+          type: ToastType.success,
         );
-        Navigator.of(context).pop();
+        _closeChat();
       }
     } catch (e) {
       debugPrint('Error deleting chat: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                '${AppLocalizations.of(context)?.deleteChat ?? 'Delete chat'}: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.deleteChat ?? 'Delete chat'}: $e',
+          type: ToastType.error,
         );
       }
     }
   }
 
   Future<void> _confirmLeaveGroup() async {
-    final confirmed = await showDialog<bool>(
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await ChatActionConfirmationModal.confirm(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: Color(0xFF1E1E22),
-        title: Text(
-            (AppLocalizations.of(context)?.pokinutGruppu_e6ce ?? 'Fallback'),
-            style: TextStyle(color: Colors.white)),
-        content: Text(
-          '${AppLocalizations.of(context)?.leaveGroup ?? 'Leave group'}: "${localizedChatName(context, widget.chat)}"?',
-          style: const TextStyle(color: Colors.white70),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text(
-                (AppLocalizations.of(context)?.otmena_987b ?? 'Fallback'),
-                style: TextStyle(color: Colors.white38)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(
-                (AppLocalizations.of(context)?.vyyti_0f05 ?? 'Fallback'),
-                style: TextStyle(color: Colors.redAccent)),
-          ),
-        ],
-      ),
+      title: l10n?.pokinutGruppu_e6ce ?? 'Leave group',
+      message:
+          '${l10n?.leaveGroup ?? 'Leave group'}: "${localizedChatName(context, widget.chat)}"?',
+      confirmLabel: l10n?.vyyti_0f05 ?? 'Leave',
     );
 
     if (confirmed == true) {
@@ -8391,25 +8311,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         await _localChatRepo.deleteChatByServerId(widget.chat.id);
 
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                  '${AppLocalizations.of(context)?.leaveGroup ?? 'Leave group'}: "${localizedChatName(context, widget.chat)}"'),
-              backgroundColor: Colors.green,
-            ),
+          CustomToast.show(
+            context,
+            '${AppLocalizations.of(context)?.leaveGroup ?? 'Leave group'}: "${localizedChatName(context, widget.chat)}"',
+            type: ToastType.success,
           );
-          Navigator.of(context).pop();
+          _closeChat();
         }
       }
     } catch (e) {
       debugPrint('Error leaving group: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                '${AppLocalizations.of(context)?.leaveGroup ?? 'Leave group'}: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.leaveGroup ?? 'Leave group'}: $e',
+          type: ToastType.error,
         );
       }
     }
@@ -8526,12 +8442,16 @@ class FormattedText extends StatelessWidget {
   final String content;
   final TextStyle baseStyle;
   final Map<String, dynamic>? linkPreview;
+  final bool markdown;
+  final String? messageId;
 
   const FormattedText({
     super.key,
     required this.content,
     required this.baseStyle,
     this.linkPreview,
+    this.markdown = false,
+    this.messageId,
   });
 
   static final RegExp _regExp = RegExp(
@@ -8622,11 +8542,17 @@ class FormattedText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final text = LinkedMessageText(content: content, baseStyle: baseStyle,
-      format: (protectedText, style) {
-        final span = FormattedText(content: protectedText, baseStyle: style)._buildSpans();
-        return span.children ?? [span];
-      });
+    final dio = messageId == null ? null : context.read<ApiClient?>()?.dio;
+    List<InlineSpan> format(String value, TextStyle style) {
+      final span = FormattedText(content: value, baseStyle: style)._buildSpans();
+      return span.children ?? [span];
+    }
+    final text = markdown
+        ? XbMarkdownText(text: content, style: baseStyle, dio: dio, messageId: messageId)
+        : LinkedMessageText(content: content, baseStyle: baseStyle,
+            format: (value, style) => dio == null
+                ? format(value, style)
+                : xbMessageSpans(value, style, dio, messageId, format));
     if (linkPreview == null) {
       return text;
     }
@@ -8734,10 +8660,14 @@ class _NewMessageAnimatorState extends State<NewMessageAnimator>
 class MessageBubble extends StatelessWidget {
   static const int _decodedJsonCacheLimit = 256;
   static final Map<String, Map<String, dynamic>?> _decodedJsonCache = {};
+  static const double _collageWidth = 250;
+  static const double _photoWidth = 260;
+  static const double _fileWidth = 280;
 
   final Message message;
   final List<AttachmentComposition>? outgoingAttachments;
   final bool isMe;
+  final XbChatStyle? xbChatStyle;
   final bool isGroup;
   final bool isChannel;
   final bool isChannelMirror;
@@ -8745,6 +8675,7 @@ class MessageBubble extends StatelessWidget {
   final UserModel? currentUser;
   final String? jwtToken;
   final String senderRealName;
+  final Map<String, dynamic>? senderPerson;
   final String? senderAvatar;
   final String? senderGradient;
   final void Function(Message)? onReply;
@@ -8764,6 +8695,7 @@ class MessageBubble extends StatelessWidget {
     required this.message,
     this.outgoingAttachments,
     required this.isMe,
+    this.xbChatStyle,
     this.isGroup = false,
     this.isChannel = false,
     this.isChannelMirror = false,
@@ -8771,6 +8703,7 @@ class MessageBubble extends StatelessWidget {
     required this.currentUser,
     required this.jwtToken,
     required this.senderRealName,
+    this.senderPerson,
     this.senderAvatar,
     this.senderGradient,
     this.onReply,
@@ -8817,16 +8750,17 @@ class MessageBubble extends StatelessWidget {
   Map<String, dynamic>? _messageLinkPreviewData() {
     final raw = message.messageData;
     if (raw == null || raw.isEmpty) return null;
-    try {
-      final metadata = jsonDecode(raw);
-      final preview = metadata is Map ? metadata['link_preview'] : null;
-      return matchingMessageLinkPreview(preview, message.textContent);
-    } catch (_) { return null; }
+    final metadata = _decodeJsonMap(raw);
+    return matchingMessageLinkPreview(
+      metadata?['link_preview'],
+      message.textContent,
+    );
   }
 
   Widget _buildForwardedHeader(
     BuildContext context,
     String authorName,
+    Map<String, dynamic>? person,
     Color foreground,
   ) {
     return Padding(
@@ -8846,8 +8780,10 @@ class MessageBubble extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 2),
-          Text(
+          XbDisplayName(
             authorName,
+            dio: context.read<ApiClient?>()?.dio,
+            person: person,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -8932,8 +8868,10 @@ class MessageBubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
+            XbDisplayName(
               replyAuthor,
+              dio: context.read<ApiClient?>()?.dio,
+              person: _storedNamePerson(message.messageData, '_server_reply_author'),
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.bold,
@@ -9307,7 +9245,7 @@ class MessageBubble extends StatelessWidget {
       }
 
       collageWidget = Container(
-        width: 250,
+        width: _collageWidth,
         height: collageHeight,
         margin: const EdgeInsets.only(bottom: 6),
         child: grid,
@@ -9318,7 +9256,7 @@ class MessageBubble extends StatelessWidget {
       return collageWidget;
     } else if (collageWidget == null && documentFiles.isNotEmpty) {
       return Container(
-        width: 250,
+        width: _collageWidth,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -9327,7 +9265,7 @@ class MessageBubble extends StatelessWidget {
       );
     } else if (collageWidget != null && documentFiles.isNotEmpty) {
       return Container(
-        width: 250,
+        width: _collageWidth,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -9349,17 +9287,17 @@ class MessageBubble extends StatelessWidget {
   static const _checkReadColor = Color(0xFF4ADE80);
 
   static const _myCorners = BorderRadius.only(
-    topLeft: Radius.circular(18),
-    topRight: Radius.circular(18),
-    bottomLeft: Radius.circular(18),
-    bottomRight: Radius.circular(4),
+    topLeft: Radius.circular(16),
+    topRight: Radius.circular(16),
+    bottomLeft: Radius.circular(16),
+    bottomRight: Radius.circular(5),
   );
 
   static const _otherCorners = BorderRadius.only(
-    topLeft: Radius.circular(18),
-    topRight: Radius.circular(18),
-    bottomLeft: Radius.circular(4),
-    bottomRight: Radius.circular(18),
+    topLeft: Radius.circular(16),
+    topRight: Radius.circular(16),
+    bottomLeft: Radius.circular(5),
+    bottomRight: Radius.circular(16),
   );
 
   String _formatTime(DateTime dt) {
@@ -9372,8 +9310,10 @@ class MessageBubble extends StatelessWidget {
       {Color? color, Color? readColor}) {
     final isPending = message.serverMessageId.startsWith('temp_');
     if (isPending) {
+      final confirmationExpired = isPendingStructuredMessage(message.serverMessageId) &&
+          DateTime.now().difference(message.timestamp) >= structuredConfirmationTimeout;
       return FaIcon(
-        FontAwesomeIcons.clock,
+        confirmationExpired ? FontAwesomeIcons.circleExclamation : FontAwesomeIcons.clock,
         size: 10,
         color: color ?? _checkColor,
       );
@@ -9480,54 +9420,18 @@ class MessageBubble extends StatelessWidget {
     required String fileName,
   }) async {
     final l10n = AppLocalizations.of(context)!;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) => SafeArea(
-        child: Container(
-          margin: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: sheetContext.xaneoSurface,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: sheetContext.xaneoDivider),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: Icon(
-                  Icons.download_rounded,
-                  color: sheetContext.xaneoTextSecondary,
-                ),
-                title: Text(
-                  l10n.downloadVersion,
-                  style: TextStyle(color: sheetContext.xaneoTextPrimary),
-                ),
-                onTap: () {
-                  Navigator.of(sheetContext).pop();
-                  _downloadFileSilent(context, downloadUrl, fileName);
-                },
-              ),
-              Divider(height: 1, color: sheetContext.xaneoDivider),
-              ListTile(
-                leading: Icon(
-                  Icons.link_rounded,
-                  color: sheetContext.xaneoTextSecondary,
-                ),
-                title: Text(
-                  l10n.copy,
-                  style: TextStyle(color: sheetContext.xaneoTextPrimary),
-                ),
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: downloadUrl));
-                  Navigator.of(sheetContext).pop();
-                },
-              ),
-            ],
-          ),
-        ),
+    await ChatActionSheet.show(context, actions: [
+      ChatSheetAction(
+        icon: Icons.download_rounded,
+        title: l10n.downloadVersion,
+        onSelected: () => _downloadFileSilent(context, downloadUrl, fileName),
       ),
-    );
+      ChatSheetAction(
+        icon: Icons.link_rounded,
+        title: l10n.copy,
+        onSelected: () => Clipboard.setData(ClipboardData(text: downloadUrl)),
+      ),
+    ]);
   }
 
   void _showFullScreenImage(
@@ -9591,34 +9495,32 @@ class MessageBubble extends StatelessWidget {
     final progress = ValueNotifier<double?>(null);
     final downloadLabel =
         AppLocalizations.of(context)?.zagruzkaFayla_f817 ?? 'Downloading file';
-    final snackbar = ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(days: 1),
-        content: ValueListenableBuilder<double?>(
-          valueListenable: progress,
-          builder: (context, value, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                  '$downloadLabel $fileName${value == null ? '' : ' • ${(value * 100).round()}%'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis),
-              const SizedBox(height: 6),
-              LinearProgressIndicator(value: value),
-            ],
-          ),
+    final toast = CustomToast.showContent(
+      context,
+      ValueListenableBuilder<double?>(
+        valueListenable: progress,
+        builder: (context, value, _) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+                '$downloadLabel $fileName${value == null ? '' : ' • ${(value * 100).round()}%'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(value: value),
+          ],
         ),
       ),
     );
     var downloadFinished = false;
-    var snackbarClosed = false;
+    var toastClosed = false;
     void disposeWhenFinished() {
-      if (downloadFinished && snackbarClosed) progress.dispose();
+      if (downloadFinished && toastClosed) progress.dispose();
     }
 
-    snackbar.closed.then((_) {
-      snackbarClosed = true;
+    toast.closed.then((_) {
+      toastClosed = true;
       disposeWhenFinished();
     });
     try {
@@ -9672,22 +9574,22 @@ class MessageBubble extends StatelessWidget {
         },
       );
       onProgress?.call(1.0);
-      snackbar.close();
+      toast.close();
 
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(
-                  '${AppLocalizations.of(context)?.faylZagruzhenIPrikreplen_dc24 ?? 'File saved'}: $savePath')),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.faylZagruzhenIPrikreplen_dc24 ?? 'File saved'}: $savePath',
+          type: ToastType.success,
         );
       }
     } catch (e) {
-      snackbar.close();
+      toast.close();
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(
-                  '${AppLocalizations.of(context)?.oshibkaSkachivaniyaFayla_34ac ?? 'Download error'}: $e')),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.oshibkaSkachivaniyaFayla_34ac ?? 'Download error'}: $e',
+          type: ToastType.error,
         );
       }
     } finally {
@@ -9843,10 +9745,10 @@ class MessageBubble extends StatelessWidget {
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(
-                  '${AppLocalizations.of(context)?.oshibkaSkachivaniyaFayla_34ac ?? 'Unable to open file'}: $e')),
+        CustomToast.show(
+          context,
+          '${AppLocalizations.of(context)?.oshibkaSkachivaniyaFayla_34ac ?? 'Unable to open file'}: $e',
+          type: ToastType.error,
         );
       }
     }
@@ -9854,13 +9756,23 @@ class MessageBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final appearance = context.watch<AppearanceProvider>();
     final usesMyStyle = isMe;
-    final bubbleResolution =
-        (usesMyStyle ? appearance.myMessageColor : appearance.otherMessageColor)
-            .resolve(
-      solidPresets:
-          usesMyStyle ? kMyMessageSolidPresets : kOtherMessageSolidPresets,
+    final appearance = context.select(
+      (AppearanceProvider provider) => (
+        color: usesMyStyle
+            ? provider.myMessageColor
+            : provider.otherMessageColor,
+        xnxTheme: provider.interfaceXnxTheme,
+        isDarkMode: provider.isDarkMode,
+        chatFontSize: provider.chatFontSize,
+        fontFamily: provider.fontFamily,
+        accent: provider.xnxColor('accent'),
+      ),
+    );
+    final bubbleResolution = appearance.color.resolve(
+      solidPresets: usesMyStyle
+          ? kMyMessageSolidPresets
+          : kOtherMessageSolidPresets,
       gradientPresets: usesMyStyle
           ? kMyMessageGradientPresets
           : kOtherMessageGradientPresets,
@@ -9869,12 +9781,13 @@ class MessageBubble extends StatelessWidget {
           : kOtherMessageDefaultCustomSolid,
     );
     final defaultBubble = bubbleResolution.isDefault;
-    final xnxBubble = appearance.xnxTheme?.messageColor(
+    final xbDirection = usesMyStyle ? 'outgoing' : 'incoming';
+    final xnxBubble = xbChatStyle?.color('${xbDirection}_bg') ?? appearance.xnxTheme?.messageColor(
       outgoing: usesMyStyle,
       text: false,
       dark: appearance.isDarkMode,
     );
-    final xnxText = appearance.xnxTheme?.messageColor(
+    final xnxText = xbChatStyle?.color('${xbDirection}_text') ?? appearance.xnxTheme?.messageColor(
       outgoing: usesMyStyle,
       text: true,
       dark: appearance.isDarkMode,
@@ -9903,11 +9816,13 @@ class MessageBubble extends StatelessWidget {
       fontSize: 9.5,
       color: xnxBubble != null
           ? bubbleForeground.withValues(alpha: 0.62)
-          : (defaultBubble ? context.xaneoTextMuted : Colors.white60),
+          : (defaultBubble
+                ? context.xaneoTextSecondary.withValues(alpha: 0.8)
+                : Colors.white60),
       fontFamily: null,
     );
-    final readStatusColor = appearance.xnxColor('accent') ?? _checkReadColor;
-    final systemTypes = {
+    final readStatusColor = appearance.accent ?? _checkReadColor;
+    const systemTypes = {
       'system',
       'user_joined',
       'user_left',
@@ -9954,6 +9869,7 @@ class MessageBubble extends StatelessWidget {
     }
 
     Map<String, dynamic>? fileData;
+    final markdown = _decodeJsonMap(message.messageData ?? '')?['_server_content_format'] == 'markdown';
     String displayContent = message.textContent;
 
     final isPoll = message.messageType == 'poll';
@@ -9973,7 +9889,8 @@ class MessageBubble extends StatelessWidget {
                 (textParsed['type'] == 'file' ||
                     textParsed['type'] == 'voice' ||
                     textParsed['type'] == 'video_message' ||
-                    textParsed['type'] == 'collage')) {
+                    textParsed['type'] == 'collage' ||
+                    isStructuredMessageType(textParsed['type']))) {
               displayContent = '';
             }
           }
@@ -9994,6 +9911,7 @@ class MessageBubble extends StatelessWidget {
     }
 
     Widget? attachmentWidget;
+    double? attachmentWidth;
     bool isOnlyFile = false;
     bool isOnlyMedia = false;
     if (fileData != null) {
@@ -10007,6 +9925,7 @@ class MessageBubble extends StatelessWidget {
         isOnlyFile = displayContent.isEmpty;
         isOnlyMedia =
             false; // Коллаж всегда рендерится внутри bubble-контейнера с общим временем
+        attachmentWidth = _collageWidth;
         attachmentWidget =
             _buildCollageWidget(context, filesList, hostUrl, tokenToUse);
       } else if (message.messageType == 'call') {
@@ -10112,22 +10031,25 @@ class MessageBubble extends StatelessWidget {
             (isImage || isVideo || isVideoMessage);
 
         if (fileData['type'] == 'todo_list') {
+          attachmentWidth = TodoListWidget.preferredWidth;
           attachmentWidget = TodoListWidget(
             message: message,
-            chatWebSocketService: context.watch<ChatWebSocketService>(),
+            dio: context.read<ApiClient>().dio,
+            selfId: myId,
             localChatRepo: context.watch<LocalChatRepository>(),
             onStateChanged: () {},
             foregroundColor: bubbleForeground,
           );
         } else if (fileData['type'] == 'poll') {
+          attachmentWidth = PollWidget.preferredWidth;
           attachmentWidget = PollWidget(
             message: message,
-            chatWebSocketService: context.watch<ChatWebSocketService>(),
+            dio: context.read<ApiClient>().dio,
             localChatRepo: context.watch<LocalChatRepository>(),
-            onStateChanged: () {},
             foregroundColor: bubbleForeground,
           );
         } else if (isVideoMessage) {
+          attachmentWidth = VideoMessagePlayer.previewDiameter;
           final duration = fileData['duration'] is num
               ? (fileData['duration'] as num).toDouble()
               : double.tryParse(fileData['duration']?.toString() ?? '') ?? 0.0;
@@ -10185,6 +10107,7 @@ class MessageBubble extends StatelessWidget {
             ],
           );
         } else if (isVoice) {
+          attachmentWidth = VoiceMessagePlayer._previewWidth;
           final duration = fileData['duration'] is num
               ? (fileData['duration'] as num).toInt()
               : int.tryParse(fileData['duration']?.toString() ?? '') ?? 0;
@@ -10205,6 +10128,7 @@ class MessageBubble extends StatelessWidget {
             senderName: senderRealName,
           );
         } else if (isAudioMusic) {
+          attachmentWidth = MusicMessagePlayer._previewWidth;
           final duration = audioTrackDuration(fileData);
           final localPath = fileData['local_path']?.toString();
           final audioSource = (localPath != null && localPath.isNotEmpty)
@@ -10253,12 +10177,15 @@ class MessageBubble extends StatelessWidget {
           final hasDimensions = sourceWidth != null && sourceHeight != null;
           final aspectRatio =
               hasDimensions ? sourceWidth / sourceHeight : 26 / 15;
-          var previewWidth = 260.0;
+          var previewWidth = _photoWidth;
           var previewHeight = previewWidth / aspectRatio;
           if (previewHeight > 280) {
             previewHeight = 280;
             previewWidth = previewHeight * aspectRatio;
           }
+          attachmentWidth = isOnlyMedia && reactions.isEmpty
+              ? previewWidth
+              : max(previewWidth, 180.0);
           final blurHash = fileData['blur_hash']?.toString();
           attachmentWidget = GestureDetector(
             onTap: () => _showFullScreenImage(
@@ -10373,6 +10300,7 @@ class MessageBubble extends StatelessWidget {
             ),
           );
         } else if (isVideo) {
+          attachmentWidth = _fileWidth;
           attachmentWidget = GestureDetector(
             onTap: () => _showFullScreenVideo(
               context,
@@ -10402,7 +10330,7 @@ class MessageBubble extends StatelessWidget {
                     VideoThumbnailWidget(
                       videoUrl: mediaSource,
                       jwtToken: jwtToken,
-                      width: 280,
+                      width: _fileWidth,
                       height: 200,
                       borderRadius: isOnlyMedia
                           ? (isMe ? _myCorners : _otherCorners)
@@ -10410,7 +10338,7 @@ class MessageBubble extends StatelessWidget {
                     ),
                     Container(
                       height: 200,
-                      width: 280,
+                      width: _fileWidth,
                       color: Colors.black26,
                       child: Center(
                         child: Container(
@@ -10489,6 +10417,7 @@ class MessageBubble extends StatelessWidget {
           );
         } else {
           // Обычные файлы (документы, архивы и др.)
+          attachmentWidth = _fileWidth;
           attachmentWidget = GestureDetector(
             onTap: () => _downloadFileSilent(context, absoluteUrl, fileName),
             child: Container(
@@ -10544,6 +10473,16 @@ class MessageBubble extends StatelessWidget {
     }
 
     final effectiveIsMe = isChannel ? false : isMe;
+    final standardPrivateBubble =
+        !isGroup &&
+        !isChannel &&
+        !isChannelMirror &&
+        appearance.xnxTheme == null &&
+        xnxBubble == null &&
+        defaultBubble;
+    final privateBubbleColor = context.isDarkTheme
+        ? (effectiveIsMe ? const Color(0xFF29332F) : const Color(0xFF242426))
+        : (effectiveIsMe ? const Color(0xFFDDE9E2) : const Color(0xFFECECEF));
     final showGroupSenderInfo = !effectiveIsMe && isGroup && !isChannel;
     final showChannelSenderHeader = isChannelMirror;
     final displayName = isChannel || isChannelMirror
@@ -10555,9 +10494,43 @@ class MessageBubble extends StatelessWidget {
         ? const Color(0xFF60A5FA)
         : _getSenderNameColor(senderRealName, senderGradient);
     final showsReplyQuote = !suppressReplyQuote &&
+        !isStructuredMessageSelfReference(
+          message.messageType, message.replyToId, message.messageId,
+        ) &&
         (_parseReplyField(message.replyToId) != null ||
             _parseReplyField(message.replyText) != null ||
             _parseReplyField(message.replyAuthorName) != null);
+
+    final pendingStructured = isPendingStructuredMessage(message.serverMessageId);
+    final timestampLabel = pendingStructured
+        ? structuredMessageText(
+            context,
+            DateTime.now().difference(message.timestamp) >= structuredConfirmationTimeout
+                ? 'message.unconfirmed'
+                : 'message.pending',
+          )
+        : _formatTime(message.timestamp);
+
+    final blockMarkdown = markdown && hasXbMarkdownBlocks(displayContent);
+    final bubblePadding = isOnlyMedia
+        ? EdgeInsets.zero
+        : const EdgeInsets.symmetric(horizontal: 12, vertical: 7);
+    final bubbleBorder = isOnlyMedia || standardPrivateBubble
+        ? null
+        : Border.all(color: context.xaneoDivider);
+    final paneWidth = MediaQuery.sizeOf(context).width;
+    final relativeBubbleWidth =
+        paneWidth * (commentFooter == null ? 0.70 : 0.78);
+    // Keep full-width rows (timestamps, captions and transfers) inside the
+    // attachment's preferred width even when the chat pane gets wider.
+    final maxBubbleWidth = attachmentWidth == null
+        ? relativeBubbleWidth
+        : min(
+            relativeBubbleWidth,
+            attachmentWidth +
+                bubblePadding.horizontal +
+                (bubbleBorder?.dimensions.horizontal ?? 0),
+          );
 
     return Align(
       alignment: effectiveIsMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -10587,39 +10560,35 @@ class MessageBubble extends StatelessWidget {
                   const SizedBox(width: 6),
                 ],
                 ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: MediaQuery.sizeOf(context).width *
-                        (commentFooter == null ? 0.70 : 0.78),
-                  ),
+                  constraints: BoxConstraints(maxWidth: maxBubbleWidth),
                   child: _fitReplyBubbleToContent(
-                    enabled: (showsReplyQuote && attachmentWidget == null) ||
+                    enabled: blockMarkdown ||
+                        (showsReplyQuote && attachmentWidget == null) ||
                         commentFooter != null,
                     child: GestureDetector(
                       onTap: () => onReply?.call(message),
                       onLongPress: () => onLongPress?.call(message),
                       child: Container(
-                        padding: isOnlyMedia
-                            ? EdgeInsets.zero
-                            : const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 7),
+                        padding: bubblePadding,
                         decoration: BoxDecoration(
                           color: isOnlyMedia ||
                                   (xnxBubble == null &&
                                       bubbleResolution.gradient != null)
                               ? Colors.transparent
                               : (xnxBubble ??
-                                  bubbleResolution.solidColor ??
-                                  (effectiveIsMe
-                                      ? context.xaneoOverlay(0.12)
-                                      : context.xaneoOverlay(0.04))),
+                                    bubbleResolution.solidColor ??
+                                    (standardPrivateBubble
+                                        ? privateBubbleColor
+                                        : context.xaneoOverlay(
+                                            effectiveIsMe ? 0.12 : 0.04,
+                                          ))),
                           gradient: isOnlyMedia || xnxBubble != null
                               ? null
                               : bubbleResolution.gradient,
-                          borderRadius:
-                              effectiveIsMe ? _myCorners : _otherCorners,
-                          border: isOnlyMedia
-                              ? null
-                              : Border.all(color: context.xaneoDivider),
+                          borderRadius: effectiveIsMe
+                              ? _myCorners
+                              : _otherCorners,
+                          border: bubbleBorder,
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -10628,12 +10597,15 @@ class MessageBubble extends StatelessWidget {
                               _buildForwardedHeader(
                                 context,
                                 forwardedAuthorName,
+                                xbForwardedPerson(forwardedFrom),
                                 bubbleForeground,
                               ),
                             if (showGroupSenderInfo ||
                                 showChannelSenderHeader) ...[
-                              Text(
+                              XbDisplayName(
                                 displayName,
+                                dio: context.read<ApiClient?>()?.dio,
+                                person: showGroupSenderInfo && !isChannelMirror ? senderPerson : null,
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w600,
@@ -10653,7 +10625,8 @@ class MessageBubble extends StatelessWidget {
                               _buildOutgoingTransferStatus(context,
                                   outgoingAttachments!, bubbleForeground),
                             if (reactions.isNotEmpty) ...[
-                              IntrinsicWidth(
+                              _fitReplyBubbleToContent(
+                                enabled: !blockMarkdown,
                                 child: Column(
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
@@ -10661,6 +10634,9 @@ class MessageBubble extends StatelessWidget {
                                     if (displayContent.isNotEmpty)
                                       FormattedText(
                                         content: displayContent,
+                                        markdown: markdown,
+                                        messageId: int.tryParse(message.serverMessageId) != null
+                                            ? message.serverMessageId : null,
                                         linkPreview: _messageLinkPreviewData(),
                                         baseStyle: bodyStyle,
                                       ),
@@ -10706,6 +10682,7 @@ class MessageBubble extends StatelessWidget {
                                   !showGroupSenderInfo &&
                                   !showChannelSenderHeader &&
                                   !showsReplyQuote &&
+                                  !blockMarkdown &&
                                   displayContent.isNotEmpty &&
                                   !isOnlyMedia)
                                 Wrap(
@@ -10714,6 +10691,9 @@ class MessageBubble extends StatelessWidget {
                                   children: [
                                     FormattedText(
                                       content: displayContent,
+                                        markdown: markdown,
+                                        messageId: int.tryParse(message.serverMessageId) != null
+                                            ? message.serverMessageId : null,
                                         linkPreview: _messageLinkPreviewData(),
                                       baseStyle: bodyStyle,
                                     ),
@@ -10744,6 +10724,9 @@ class MessageBubble extends StatelessWidget {
                                 if (displayContent.isNotEmpty)
                                   FormattedText(
                                     content: displayContent,
+                                        markdown: markdown,
+                                        messageId: int.tryParse(message.serverMessageId) != null
+                                            ? message.serverMessageId : null,
                                         linkPreview: _messageLinkPreviewData(),
                                     baseStyle: bodyStyle,
                                   ),
@@ -10754,12 +10737,11 @@ class MessageBubble extends StatelessWidget {
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
                                         Text(
-                                          _formatTime(message.timestamp),
+                                          timestampLabel,
                                           style: timeStyle,
                                         ),
-                                        if (effectiveIsMe &&
-                                            !isChannel &&
-                                            !isChannelMirror) ...[
+                                        if (pendingStructured ||
+                                            (effectiveIsMe && !isChannel && !isChannelMirror)) ...[
                                           const SizedBox(width: 4),
                                           _buildMessageStatusIcon(message,
                                               color: timeStyle.color,
@@ -10910,9 +10892,11 @@ class MessageBubble extends StatelessWidget {
                         width: (4 - (users.take(3).length - 1) * 4).toDouble(),
                       ),
                     ],
-                    Text(
-                      emoji,
-                      style: const TextStyle(fontSize: 13),
+                    XbReactionGlyph(
+                      dio: context.read<ApiClient>().dio,
+                      emoji: emoji,
+                      size: 13,
+                      messageId: message.serverMessageId,
                     ),
                     if (count > 1) ...[
                       const SizedBox(width: 4),
@@ -11280,8 +11264,10 @@ class _BotInlineKeyboardState extends State<_BotInlineKeyboard> {
   }
 
   void _showError(BuildContext context, String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: Colors.red.shade700),
+    CustomToast.show(
+      context,
+      message,
+      type: ToastType.error,
     );
   }
 
@@ -11760,6 +11746,8 @@ class _FullScreenVideoPlayerState extends State<FullScreenVideoPlayer> {
 }
 
 class VoiceMessagePlayer extends StatefulWidget {
+  static const double _previewWidth = 240;
+
   final String audioUrl;
   final int duration;
   final String? jwtToken;
@@ -11843,7 +11831,8 @@ class _VoiceMessagePlayerState extends State<VoiceMessagePlayer> {
                 : durationVal;
 
         return Container(
-          constraints: const BoxConstraints(maxWidth: 240),
+          constraints:
+              const BoxConstraints(maxWidth: VoiceMessagePlayer._previewWidth),
           padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -11961,6 +11950,8 @@ class _VoiceMessagePlayerState extends State<VoiceMessagePlayer> {
 }
 
 class MusicMessagePlayer extends StatefulWidget {
+  static const double _previewWidth = 270;
+
   final String audioUrl;
   final String title;
   final String artist;
@@ -12102,7 +12093,8 @@ class _MusicMessagePlayerState extends State<MusicMessagePlayer> {
                 : position;
 
         return Container(
-          constraints: const BoxConstraints(maxWidth: 270),
+          constraints:
+              const BoxConstraints(maxWidth: MusicMessagePlayer._previewWidth),
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -12368,6 +12360,8 @@ class _BlinkingRedDotState extends State<_BlinkingRedDot>
 }
 
 class TopChatAudioMiniPlayer extends StatelessWidget {
+  static const double height = 52;
+
   final PlaybackProvider playbackProvider;
   final VoidCallback onTapTitle;
 
@@ -12381,6 +12375,7 @@ class TopChatAudioMiniPlayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final playback = playbackProvider;
     final isPlaying = playback.isPlaying;
+    final isLoading = playback.isLoading;
     final title = playback.title.isEmpty
         ? (AppLocalizations.of(context)?.golosovoeSoobschenie_33d5 ??
             'Fallback')
@@ -12392,7 +12387,7 @@ class TopChatAudioMiniPlayer extends StatelessWidget {
       onTap: onTapTitle,
       child: Container(
         key: const ValueKey('mini_player_visible'),
-        height: 52,
+        height: height,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: context.xaneoSurfaceElevated,
@@ -12403,7 +12398,7 @@ class TopChatAudioMiniPlayer extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             GestureDetector(
-              onTap: isPlaying ? playback.pause : playback.resume,
+              onTap: isPlaying || isLoading ? playback.pause : playback.resume,
               child: SizedBox(
                 width: 36,
                 height: 36,
@@ -12417,13 +12412,24 @@ class TopChatAudioMiniPlayer extends StatelessWidget {
                         fallback: const ColoredBox(color: Color(0xFF27272A)),
                       ),
                       ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
-                      Icon(
-                        isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        color: context.xaneoTextPrimary,
-                        size: 24,
-                      ),
+                      if (isLoading)
+                        Center(
+                          child: SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: context.xaneoTextPrimary,
+                            ),
+                          ),
+                        )
+                      else
+                        Icon(
+                          isPlaying
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          color: context.xaneoTextPrimary,
+                          size: 24,
+                        ),
                     ],
                   ),
                 ),
@@ -12511,6 +12517,7 @@ class ChatMessageContextMenuModal extends BaseCustomModal {
   final void Function(Message message) onForward;
   final void Function(Message message) onShowFullEmojiPicker;
   final bool canReply;
+  final VoidCallback? onEdit;
 
   const ChatMessageContextMenuModal({
     super.key,
@@ -12521,6 +12528,7 @@ class ChatMessageContextMenuModal extends BaseCustomModal {
     required this.onForward,
     required this.onShowFullEmojiPicker,
     this.canReply = true,
+    this.onEdit,
   });
 
   static Future<void> show({
@@ -12532,6 +12540,7 @@ class ChatMessageContextMenuModal extends BaseCustomModal {
     required void Function(Message message) onForward,
     required void Function(Message message) onShowFullEmojiPicker,
     bool canReply = true,
+    VoidCallback? onEdit,
   }) {
     return BaseCustomModal.show<void>(
       context: context,
@@ -12544,6 +12553,7 @@ class ChatMessageContextMenuModal extends BaseCustomModal {
         onForward: onForward,
         onShowFullEmojiPicker: onShowFullEmojiPicker,
         canReply: canReply,
+        onEdit: onEdit,
       ),
     );
   }
@@ -12597,12 +12607,12 @@ class _ChatMessageContextMenuModalState
                       height: 42,
                       decoration: BoxDecoration(
                         color: hasMyReaction
-                            ? const Color(0xFF2563EB).withValues(alpha: 0.25)
+                            ? context.xaneoAccent.withValues(alpha: 0.25)
                             : context.xaneoOverlay(0.06),
                         shape: BoxShape.circle,
                         border: hasMyReaction
                             ? Border.all(
-                                color: const Color(0xFF2563EB), width: 1.5)
+                                color: context.xaneoAccent, width: 1.5)
                             : null,
                       ),
                       child: Center(
@@ -12628,11 +12638,11 @@ class _ChatMessageContextMenuModalState
                     color: context.xaneoOverlay(0.08),
                     shape: BoxShape.circle,
                   ),
-                  child: const Center(
+                  child: Center(
                     child: FaIcon(
                       FontAwesomeIcons.circlePlus,
                       size: 20,
-                      color: Color(0xFF2563EB),
+                      color: context.xaneoAccent,
                     ),
                   ),
                 ),
@@ -12658,6 +12668,16 @@ class _ChatMessageContextMenuModalState
             onTap: () {
               Navigator.pop(context);
               widget.onReply(widget.message);
+            },
+          ),
+        if (widget.onEdit != null)
+          ListTile(
+            leading: Icon(Icons.edit_outlined, size: 18, color: context.xaneoTextSecondary),
+            title: Text(AppLocalizations.of(context)?.edit ?? 'Edit'),
+            onTap: () {
+              final edit = widget.onEdit!;
+              Navigator.pop(context);
+              edit();
             },
           ),
         ListTile(
@@ -12700,17 +12720,20 @@ class _ChatMessageContextMenuModalState
 }
 
 class FullEmojiPickerModal extends BaseCustomModal {
+  final Dio dio;
   final Set<String> myReactionEmojis;
   final void Function(String emoji) onSelectEmoji;
 
   const FullEmojiPickerModal({
     super.key,
+    required this.dio,
     required this.myReactionEmojis,
     required this.onSelectEmoji,
   });
 
   static Future<void> show({
     required BuildContext context,
+    required Dio dio,
     required Set<String> myReactionEmojis,
     required void Function(String emoji) onSelectEmoji,
   }) {
@@ -12718,6 +12741,7 @@ class FullEmojiPickerModal extends BaseCustomModal {
       context: context,
       enableDrag: true,
       child: FullEmojiPickerModal(
+        dio: dio,
         myReactionEmojis: myReactionEmojis,
         onSelectEmoji: onSelectEmoji,
       ),
@@ -13034,27 +13058,10 @@ class _FullEmojiPickerModalState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              RuntimeTranslations.instance.resolveByText('Все реакции'),
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.bold,
-                color: context.xaneoTextPrimary,
-              ),
-            ),
-            IconButton(
-              onPressed: () => Navigator.pop(context),
-              icon: FaIcon(
-                FontAwesomeIcons.xmark,
-                size: 16,
-                color: context.xaneoTextMuted,
-              ),
-            ),
-          ],
-        ),
+        MobileModalHeader(
+title: Text(RuntimeTranslations.instance.resolveByText('Все реакции')),
+trailing: const MobileModalCloseButton(),
+),
         const SizedBox(height: 10),
         TextField(
           onChanged: (val) {
@@ -13066,28 +13073,24 @@ class _FullEmojiPickerModalState
           decoration: InputDecoration(
             hintText:
                 RuntimeTranslations.instance.resolveByText('Поиск эмодзи...'),
-            hintStyle: TextStyle(
-              color: context.xaneoTextMuted,
-              fontSize: 14,
-            ),
             prefixIcon: Icon(
               Icons.search,
               size: 18,
               color: context.xaneoTextMuted,
             ),
-            filled: true,
-            fillColor: context.xaneoOverlay(0.06),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
-            ),
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 10,
-            ),
           ),
         ),
         const SizedBox(height: 14),
+        TextButton(
+          onPressed: () async {
+            final emoji = await chooseXbReaction(context, widget.dio);
+            if (emoji != null && mounted) {
+              Navigator.pop(this.context);
+              widget.onSelectEmoji(emoji);
+            }
+          },
+          child: const Text('Кастомные реакции XB'),
+        ),
         Expanded(
           child: ListView.builder(
             controller: scrollController,
@@ -13141,13 +13144,13 @@ class _FullEmojiPickerModalState
                         child: Container(
                           decoration: BoxDecoration(
                             color: hasMyReaction
-                                ? const Color(0xFF2563EB)
+                                ? context.xaneoAccent
                                     .withValues(alpha: 0.25)
                                 : context.xaneoOverlay(0.06),
                             shape: BoxShape.circle,
                             border: hasMyReaction
                                 ? Border.all(
-                                    color: const Color(0xFF2563EB), width: 1.5)
+                                    color: context.xaneoAccent, width: 1.5)
                                 : null,
                           ),
                           child: Center(

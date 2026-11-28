@@ -1,10 +1,12 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/emoji_picker_localizations.dart';
+import 'xb_reaction_picker.dart';
 
 const _recentEmojiKey = 'xaneo_recent_message_emojis';
 const _accentColor = Color(0xFF6366F1);
@@ -23,13 +25,13 @@ class _EmojiItem {
   final String category;
 
   factory _EmojiItem.fromJson(Map<String, dynamic> json) => _EmojiItem(
-    emoji: json['emoji']?.toString() ?? '',
-    name: json['name']?.toString() ?? '',
-    keywords: (json['keywords'] as List<dynamic>? ?? const [])
-        .map((value) => value.toString())
-        .toList(growable: false),
-    category: json['category']?.toString() ?? 'Symbols',
-  );
+        emoji: json['emoji']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        keywords: (json['keywords'] as List<dynamic>? ?? const [])
+            .map((value) => value.toString())
+            .toList(growable: false),
+        category: json['category']?.toString() ?? 'Symbols',
+      );
 
   bool matches(String query) {
     final normalized = query.toLowerCase();
@@ -65,10 +67,12 @@ class EmojiPickerPanel extends StatefulWidget {
     super.key,
     required this.isDark,
     required this.onEmojiSelected,
+    this.xbDio,
   });
 
   final bool isDark;
   final ValueChanged<String> onEmojiSelected;
+  final Dio? xbDio;
 
   @override
   State<EmojiPickerPanel> createState() => _EmojiPickerPanelState();
@@ -82,6 +86,7 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
   List<String> _recent = const [];
   String _category = 'recent';
   String _query = '';
+  bool _showXb = false;
   bool _loading = true;
 
   @override
@@ -172,9 +177,8 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final background = widget.isDark
-        ? const Color(0xFF1A1A1A)
-        : const Color(0xFFFDFDFD);
+    final background =
+        widget.isDark ? const Color(0xFF1A1A1A) : const Color(0xFFFDFDFD);
     final muted = widget.isDark ? Colors.white54 : Colors.black54;
     final border = widget.isDark
         ? Colors.white.withValues(alpha: 0.10)
@@ -194,6 +198,32 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
         ),
         child: Column(
           children: [
+            if (widget.xbDio != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                child: SegmentedButton<bool>(
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment(
+                      value: false,
+                      label: Text(strings.text('messenger.emoji.title')),
+                    ),
+                    const ButtonSegment(
+                      value: true,
+                      label: Text('XB'),
+                      icon: Icon(Icons.auto_awesome_outlined, size: 16),
+                    ),
+                  ],
+                  selected: {_showXb},
+                  onSelectionChanged: (selection) {
+                    _searchController.clear();
+                    setState(() {
+                      _showXb = selection.single;
+                      _query = '';
+                    });
+                  },
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
               child: TextField(
@@ -207,11 +237,7 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
                   isDense: true,
                   hintText: strings.text('messenger.emoji.searchPlaceholder'),
                   hintStyle: TextStyle(color: muted),
-                  prefixIcon: Icon(
-                    Icons.search_rounded,
-                    color: muted,
-                    size: 19,
-                  ),
+                  prefixIcon: Icon(Icons.search_rounded, color: muted, size: 19),
                   suffixIcon: _query.isEmpty
                       ? null
                       : IconButton(
@@ -239,97 +265,109 @@ class _EmojiPickerPanelState extends State<EmojiPickerPanel> {
               ),
             ),
             Expanded(
-              child: _loading
+              child: _showXb && widget.xbDio != null
+                  ? XbEmojiLibrary(
+                      dio: widget.xbDio!,
+                      query: _query,
+                      onSelected: widget.onEmojiSelected,
+                      onScopeChanged: () {
+                        _searchController.clear();
+                        setState(() => _query = '');
+                      },
+                    )
+                  : _loading
                   ? const Center(
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : visibleItems.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          _category == 'recent' && _query.isEmpty
-                              ? strings.text('messenger.emoji.recentEmpty')
-                              : strings.text('messenger.emoji.notFound'),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: muted, fontSize: 13),
-                        ),
-                      ),
-                    )
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        final columns = constraints.maxWidth < 350 ? 7 : 8;
-                        return GridView.builder(
-                          padding: const EdgeInsets.all(10),
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              _category == 'recent' && _query.isEmpty
+                                  ? strings.text('messenger.emoji.recentEmpty')
+                                  : strings.text('messenger.emoji.notFound'),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: muted, fontSize: 13),
+                            ),
+                          ),
+                        )
+                      : LayoutBuilder(
+                          builder: (context, constraints) {
+                            final columns = constraints.maxWidth < 350 ? 7 : 8;
+                            return GridView.builder(
+                              padding: const EdgeInsets.all(10),
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
                                 crossAxisCount: columns,
                                 mainAxisSpacing: 3,
                                 crossAxisSpacing: 3,
                               ),
-                          itemCount: visibleItems.length,
-                          itemBuilder: (context, index) {
-                            final item = visibleItems[index];
-                            return InkWell(
-                              borderRadius: BorderRadius.circular(8),
-                              onTap: () => _select(item),
-                              child: Center(
-                                child: Text(
-                                  item.emoji,
-                                  style: const TextStyle(fontSize: 25),
-                                ),
-                              ),
+                              itemCount: visibleItems.length,
+                              itemBuilder: (context, index) {
+                                final item = visibleItems[index];
+                                return InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () => _select(item),
+                                  child: Center(
+                                    child: Text(
+                                      item.emoji,
+                                      style: const TextStyle(fontSize: 25),
+                                    ),
+                                  ),
+                                );
+                              },
                             );
                           },
-                        );
-                      },
-                    ),
-            ),
-            Divider(height: 1, color: border),
-            SizedBox(
-              height: 46,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                itemCount: _categories.length,
-                itemBuilder: (context, index) {
-                  final category = _categories[index];
-                  final selected = _query.isEmpty && _category == category.id;
-                  return Tooltip(
-                    message: strings.text(category.label),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () {
-                        _searchController.clear();
-                        FocusScope.of(context).unfocus();
-                        setState(() {
-                          _query = '';
-                          _category = category.id;
-                        });
-                      },
-                      child: Container(
-                        width: 38,
-                        margin: const EdgeInsets.symmetric(horizontal: 1),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? _accentColor.withValues(alpha: 0.18)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(10),
                         ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          category.icon,
-                          style: const TextStyle(fontSize: 19),
+            ),
+            if (!_showXb) ...[
+              Divider(height: 1, color: border),
+              SizedBox(
+                height: 46,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  itemCount: _categories.length,
+                  itemBuilder: (context, index) {
+                    final category = _categories[index];
+                    final selected = _query.isEmpty && _category == category.id;
+                    return Tooltip(
+                      message: strings.text(category.label),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () {
+                          _searchController.clear();
+                          FocusScope.of(context).unfocus();
+                          setState(() {
+                            _query = '';
+                            _category = category.id;
+                          });
+                        },
+                        child: Container(
+                          width: 38,
+                          margin: const EdgeInsets.symmetric(horizontal: 1),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? _accentColor.withValues(alpha: 0.18)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            category.icon,
+                            style: const TextStyle(fontSize: 19),
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),

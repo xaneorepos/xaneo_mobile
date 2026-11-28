@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import '../../styles/app_styles.dart';
 import '../../services/webrtc/call_manager.dart';
 import '../../widgets/common/avatar_widget.dart';
+import '../../services/api/api_client.dart';
+import '../../widgets/xb_display_name.dart';
 import 'active_call_screen.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
@@ -133,10 +135,12 @@ class _IncomingCallScreenState extends State<IncomingCallScreen>
               const SizedBox(height: 8),
 
               // Имя звонящего
-              Text(
+              XbCallDisplayName(
                 callManager.targetName ??
                     (AppLocalizations.of(context)?.neizvestnyy_be89 ??
                         'Fallback'),
+                dio: context.read<ApiClient?>()?.dio,
+                userId: callManager.targetUserId,
                 style: TextStyle(
                   color: context.xaneoTextSecondary,
                   fontSize: 16,

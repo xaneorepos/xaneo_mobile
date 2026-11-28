@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import 'custom_toast.dart';
 import '../../models/update/app_version_info.dart';
 import '../update_modal.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
@@ -97,12 +99,12 @@ class _CustomUpdateToastState extends State<CustomUpdateToast>
     final navigatorState = Navigator.of(context);
     final updateInfo = widget.updateInfo;
     await _dismiss();
+    if (!navigatorState.mounted) return;
     XaneoUpdateModal.open(navigatorState.context, updateInfo);
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final titleText =
         AppLocalizations.of(context)?.updateAvailable ?? 'Доступно обновление';
 
@@ -114,60 +116,19 @@ class _CustomUpdateToastState extends State<CustomUpdateToast>
           child: Opacity(
             opacity: _fadeAnimation.value,
             child: Dismissible(
-              key: UniqueKey(),
+              key: ObjectKey(widget.updateInfo),
               direction: DismissDirection.down,
               onDismissed: (_) {
                 widget.onDismiss();
               },
               child: GestureDetector(
                 onTap: _handleTap,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xF2141416)
-                        : const Color(0xF21F2937),
-                    borderRadius: BorderRadius.circular(24),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.35),
-                        blurRadius: 16,
-                        offset: const Offset(0, 6),
-                      ),
-                    ],
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.15),
-                      width: 1,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Черно-белый логотип / иконка
-                      Container(
-                        padding: const EdgeInsets.all(5),
-                        decoration: const BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.system_update_rounded,
-                          color: Colors.black,
-                          size: 14,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '$titleText v${widget.updateInfo.version}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.bold,
-                          fontFamily: null,
-                        ),
-                      ),
-                    ],
+                child: Semantics(
+                  button: true,
+                  liveRegion: true,
+                  child: ToastSurface(
+                    type: ToastType.info,
+                    child: Text('$titleText v${widget.updateInfo.version}'),
                   ),
                 ),
               ),

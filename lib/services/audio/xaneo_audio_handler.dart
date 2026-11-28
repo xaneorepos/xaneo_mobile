@@ -11,16 +11,9 @@ class XaneoAudioHandler extends BaseAudioHandler {
   XaneoAudioHandler() {
     _playbackEventSubscription = player.playbackEventStream.listen(
       _broadcastState,
-      onError: (Object error, StackTrace stackTrace) {
-        playbackState.add(
-          playbackState.value.copyWith(
-            processingState: AudioProcessingState.error,
-            errorCode: 1,
-            errorMessage: error.toString(),
-          ),
-        );
-      },
+      onError: (Object error, StackTrace _) => _publishPlaybackError(error),
     );
+    _playerErrorSubscription = player.errorStream.listen(_publishPlaybackError);
     _currentIndexSubscription = player.currentIndexStream.listen(
       _publishCurrentMediaItem,
     );
@@ -30,6 +23,7 @@ class XaneoAudioHandler extends BaseAudioHandler {
   final AudioPlayer player = AudioPlayer();
 
   StreamSubscription<PlaybackEvent>? _playbackEventSubscription;
+  StreamSubscription<PlayerException>? _playerErrorSubscription;
   StreamSubscription<int?>? _currentIndexSubscription;
   StreamSubscription<Duration?>? _durationSubscription;
 
@@ -63,6 +57,22 @@ class XaneoAudioHandler extends BaseAudioHandler {
       initialPosition: Duration.zero,
     );
     _broadcastState(player.playbackEvent);
+  }
+
+  void publishArtwork(String id, Uri artwork) {
+    final current = mediaItem.value;
+    if (current == null || current.id != id) return;
+    final updated = current.copyWith(artUri: artwork);
+    final index = player.currentIndex;
+    final items = List<MediaItem>.from(queue.value);
+    if (index != null &&
+        index >= 0 &&
+        index < items.length &&
+        items[index].id == id) {
+      items[index] = updated;
+      queue.add(List<MediaItem>.unmodifiable(items));
+    }
+    mediaItem.add(updated);
   }
 
   void _publishCurrentMediaItem(int? index) {
@@ -113,10 +123,24 @@ class XaneoAudioHandler extends BaseAudioHandler {
         name: toggleRepeatAction,
       );
 
+  void _publishPlaybackError(Object error) {
+    playbackState.add(
+      playbackState.value.copyWith(
+        processingState: AudioProcessingState.error,
+        playing: false,
+        errorCode: 1,
+        errorMessage: error.toString(),
+      ),
+    );
+  }
+
   void _broadcastState(PlaybackEvent event) {
+    final playing = player.playing &&
+        player.processingState != ProcessingState.completed &&
+        player.processingState != ProcessingState.idle;
     final controls = <MediaControl>[
       if (_showPlaylistControls) MediaControl.skipToPrevious,
-      if (player.playing) MediaControl.pause else MediaControl.play,
+      if (playing) MediaControl.pause else MediaControl.play,
       if (_showPlaylistControls) MediaControl.skipToNext,
       if (_showPlaylistControls) _shuffleControl,
       if (_showPlaylistControls) _repeatControl,
@@ -139,7 +163,7 @@ class XaneoAudioHandler extends BaseAudioHandler {
           ProcessingState.ready => AudioProcessingState.ready,
           ProcessingState.completed => AudioProcessingState.completed,
         },
-        playing: player.playing,
+        playing: playing,
         updatePosition: player.position,
         bufferedPosition: player.bufferedPosition,
         speed: player.speed,
@@ -255,6 +279,7 @@ class XaneoAudioHandler extends BaseAudioHandler {
 
   Future<void> disposeHandler() async {
     await _playbackEventSubscription?.cancel();
+    await _playerErrorSubscription?.cancel();
     await _currentIndexSubscription?.cancel();
     await _durationSubscription?.cancel();
     await player.dispose();

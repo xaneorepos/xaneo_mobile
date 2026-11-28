@@ -12,6 +12,8 @@ import '../../providers/auth_provider.dart';
 import '../../models/chat/chat_model.dart';
 import '../chat/chat_screen.dart';
 import '../../widgets/common/premium_page_route.dart';
+import '../../services/api/api_client.dart';
+import '../../widgets/xb_display_name.dart';
 
 import 'base_call_screen.dart';
 import 'group_active_call_screen.dart';
@@ -184,10 +186,12 @@ class _ActiveCallScreenState extends BaseCallScreenState<ActiveCallScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
+                  XbCallDisplayName(
                     callManager.targetName ??
                         (AppLocalizations.of(context)?.polzovatel_f154 ??
                             'Fallback'),
+                    dio: context.read<ApiClient?>()?.dio,
+                    userId: callManager.targetUserId,
                     style: TextStyle(
                       color: context.xaneoTextPrimary,
                       fontSize: 20,

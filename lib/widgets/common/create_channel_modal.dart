@@ -11,31 +11,35 @@ import '../../services/runtime_translations.dart';
 import '../../styles/app_styles.dart';
 import 'avatar_cropper.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
 /// Модальное окно создания канала
 class CreateChannelModal extends BaseCustomModal {
   final GroupChannelService groupChannelService;
   final LocalChatRepository localChatRepo;
+  final bool Function(ChatModel)? onOpenChat;
 
   const CreateChannelModal({
     super.key,
     required this.groupChannelService,
     required this.localChatRepo,
+    this.onOpenChat,
   });
 
   static Future<void> show({
     required BuildContext context,
     required GroupChannelService groupChannelService,
     required LocalChatRepository localChatRepo,
+    bool Function(ChatModel)? onOpenChat,
   }) async {
-    await showModalBottomSheet(
+    await BaseCustomModal.show<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => CreateChannelModal(
+      enableDrag: true,
+      child: CreateChannelModal(
         groupChannelService: groupChannelService,
         localChatRepo: localChatRepo,
+        onOpenChat: onOpenChat,
       ),
     );
   }
@@ -160,9 +164,11 @@ class _CreateChannelModalState
       await widget.localChatRepo.saveChat(chat);
 
       if (!mounted) return;
-      Navigator.of(context).pop();
-
-      Navigator.of(context).push(
+      final navigator = Navigator.of(context);
+      final openChat = widget.onOpenChat;
+      navigator.pop();
+      if (openChat?.call(chat) == true) return;
+      navigator.push(
         MaterialPageRoute(
           builder: (context) => ChatScreen(chat: chat),
         ),
@@ -180,305 +186,218 @@ class _CreateChannelModalState
 
   @override
   Widget buildContent(BuildContext context, ScrollController scrollController) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Аватарка и Заголовок
-        Row(
-          children: [
-            GestureDetector(
-              onTap: _pickAvatar,
-              child: Stack(
-                children: [
-                  Container(
-                    width: 64,
-                    height: 64,
-                    decoration: BoxDecoration(
-                      color: context.xaneoDivider,
-                      shape: BoxShape.circle,
-                      image: _avatarFile != null
-                          ? DecorationImage(
-                              image: FileImage(_avatarFile!),
-                              fit: BoxFit.cover,
-                            )
-                          : null,
-                      border: Border.all(
-                        color: context.xaneoOverlay(0.15),
-                        width: 1.5,
-                      ),
-                    ),
-                    child: _avatarFile == null
-                        ? Center(
-                            child: FaIcon(
-                              FontAwesomeIcons.bullhorn,
-                              color: context.xaneoTextSecondary,
-                              size: 22,
-                            ),
-                          )
-                        : null,
-                  ),
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: context.xaneoTextPrimary,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Center(
-                        child: FaIcon(
-                          FontAwesomeIcons.camera,
-                          color: context.xaneoSurface,
-                          size: 11,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    (AppLocalizations.of(context)?.sozdatKanal_9022 ??
-                        'Fallback'),
-                    style: TextStyle(
-                      color: context.xaneoTextPrimary,
-                      fontSize: 19,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: null,
-                      letterSpacing: -0.4,
-                    ),
-                  ),
-                  SizedBox(height: 2),
-                  Text(
-                    (AppLocalizations.of(context)
-                            ?.nazhmiteNaIkonkuChtobyVybrat_af03 ??
-                        'Fallback'),
-                    style: TextStyle(
-                      color: Color(0xFF999999),
-                      fontSize: 12.5,
-                      fontFamily: null,
-                      letterSpacing: -0.2,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-
-        const SizedBox(height: 20),
-
-        // Поле ввода названия
-        TextField(
-          controller: _nameController,
-          style: TextStyle(color: context.xaneoTextPrimary, fontSize: 16),
-          decoration: InputDecoration(
-            hintText: (AppLocalizations.of(context)?.nazvanieKanala_c548 ??
-                'Fallback'),
-            hintStyle: const TextStyle(color: Color(0xFF666666), fontSize: 15),
-            filled: true,
-            fillColor: context.xaneoOverlay(0.05),
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide.none,
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide(color: context.xaneoTextMuted, width: 1),
-            ),
-          ),
-        ),
-
-        const SizedBox(height: 12),
-
-        // Поле ввода описания
-        TextField(
-          controller: _descriptionController,
-          maxLines: 2,
-          style: TextStyle(color: context.xaneoTextPrimary, fontSize: 15),
-          decoration: InputDecoration(
-            hintText: RuntimeTranslations.instance.resolve(
-              'messenger.createChannel.descriptionPlaceholder',
-              AppLocalizations.of(context)?.opisanieNeobyazatelno_7812 ??
-                  'Fallback',
-            ),
-            hintStyle: const TextStyle(color: Color(0xFF666666), fontSize: 15),
-            filled: true,
-            fillColor: context.xaneoOverlay(0.05),
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide.none,
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: BorderSide(color: context.xaneoTextMuted, width: 1),
-            ),
-          ),
-        ),
-
-        const SizedBox(height: 14),
-
-        // Переключатель приватности
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: context.xaneoOverlay(0.04),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: context.xaneoDivider),
-          ),
-          child: Row(
+    return MobileModalFormLayout(
+      header: MobileModalHeader(
+        title: Text(AppLocalizations.of(context)?.sozdatKanal_9022 ?? 'Create'),
+        subtitle:
+            AppLocalizations.of(context)?.nazhmiteNaIkonkuChtobyVybrat_af03,
+        leading: GestureDetector(
+          onTap: _pickAvatar,
+          child: Stack(
             children: [
-              FaIcon(
-                _isPrivate ? FontAwesomeIcons.lock : FontAwesomeIcons.globe,
-                color: const Color(0xFFAAAAAA),
-                size: 16,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _isPrivate
-                          ? (AppLocalizations.of(context)
-                                  ?.privatnyyKanal_3139 ??
-                              'Fallback')
-                          : (AppLocalizations.of(context)
-                                  ?.publichnyyKanal_0f7c ??
-                              'Fallback'),
-                      style: TextStyle(
-                        color: context.xaneoTextPrimary,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
-                        fontFamily: null,
-                      ),
-                    ),
-                    Text(
-                      _isPrivate
-                          ? (AppLocalizations.of(context)
-                                  ?.podpiskaTolkoPoPriglasheniyu_99c3 ??
-                              'Fallback')
-                          : (AppLocalizations.of(context)
-                                  ?.lyuboyMozhetNaytiIPodpisatsya_8579 ??
-                              'Fallback'),
-                      style: const TextStyle(
-                        color: Color(0xFF888888),
-                        fontSize: 12,
-                        fontFamily: null,
-                      ),
-                    ),
-                  ],
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: context.xaneoDivider,
+                  shape: BoxShape.circle,
+                  image: _avatarFile != null
+                      ? DecorationImage(
+                          image: FileImage(_avatarFile!),
+                          fit: BoxFit.cover,
+                        )
+                      : null,
+                  border: Border.all(
+                    color: context.xaneoOverlay(0.15),
+                    width: 1.5,
+                  ),
                 ),
+                child: _avatarFile == null
+                    ? Center(
+                        child: FaIcon(
+                          FontAwesomeIcons.bullhorn,
+                          color: context.xaneoTextSecondary,
+                          size: 22,
+                        ),
+                      )
+                    : null,
               ),
-              Switch.adaptive(
-                value: _isPrivate,
-                activeTrackColor: context.xaneoTextPrimary,
-                onChanged: (val) {
-                  setState(() {
-                    _isPrivate = val;
-                  });
-                },
+              Positioned(
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: context.xaneoTextPrimary,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Center(
+                    child: FaIcon(
+                      FontAwesomeIcons.camera,
+                      color: context.xaneoSurface,
+                      size: 11,
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
         ),
+        trailing: const MobileModalCloseButton(),
+      ),
+      controller: scrollController,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 20),
 
-        // Если канал публичный — поле ввода юзернейма
-        if (!_isPrivate) ...[
-          SizedBox(height: 12),
+          // Поле ввода названия
           TextField(
-            controller: _usernameController,
+            controller: _nameController,
             style: TextStyle(color: context.xaneoTextPrimary, fontSize: 16),
             decoration: InputDecoration(
-              hintText: (AppLocalizations.of(context)
-                      ?.ssylkanikneymKanalaMychannel_79f6 ??
+              hintText: (AppLocalizations.of(context)?.nazvanieKanala_c548 ??
                   'Fallback'),
               hintStyle:
-                  const TextStyle(color: Color(0xFF666666), fontSize: 14.5),
-              prefixText: '@ ',
-              prefixStyle: TextStyle(
-                  color: context.xaneoTextPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold),
-              filled: true,
-              fillColor: context.xaneoOverlay(0.05),
+                  const TextStyle(color: Color(0xFF666666), fontSize: 15),
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide.none,
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide(color: context.xaneoTextMuted, width: 1),
-              ),
             ),
           ),
-        ],
 
-        if (_errorMessage != null) ...[
+          const SizedBox(height: 12),
+
+          // Поле ввода описания
+          TextField(
+            controller: _descriptionController,
+            maxLines: 2,
+            style: TextStyle(color: context.xaneoTextPrimary, fontSize: 15),
+            decoration: InputDecoration(
+              hintText: RuntimeTranslations.instance.resolve(
+                'messenger.createChannel.descriptionPlaceholder',
+                AppLocalizations.of(context)?.opisanieNeobyazatelno_7812 ??
+                    'Fallback',
+              ),
+              hintStyle:
+                  const TextStyle(color: Color(0xFF666666), fontSize: 15),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            ),
+          ),
+
           const SizedBox(height: 14),
-          Text(
-            _errorMessage!,
-            style: const TextStyle(
-              color: Color(0xFFFF5555),
-              fontSize: 13,
-              fontFamily: null,
-            ),
-          ),
-        ],
 
-        const SizedBox(height: 20),
-
-        // Кнопка создания
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: ElevatedButton(
-            onPressed: _isLoading ? null : _handleCreateChannel,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: context.xaneoTextPrimary,
-              foregroundColor: Theme.of(context).scaffoldBackgroundColor,
-              padding: EdgeInsets.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              elevation: 0,
+          // Переключатель приватности
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: context.xaneoOverlay(0.04),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: context.xaneoDivider),
             ),
-            child: _isLoading
-                ? SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: context.xaneoSurface,
-                    ),
-                  )
-                : Text(
-                    (AppLocalizations.of(context)?.sozdatKanal_9022 ??
-                        'Fallback'),
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: null,
-                    ),
+            child: Row(
+              children: [
+                FaIcon(
+                  _isPrivate ? FontAwesomeIcons.lock : FontAwesomeIcons.globe,
+                  color: const Color(0xFFAAAAAA),
+                  size: 16,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _isPrivate
+                            ? (AppLocalizations.of(context)
+                                    ?.privatnyyKanal_3139 ??
+                                'Fallback')
+                            : (AppLocalizations.of(context)
+                                    ?.publichnyyKanal_0f7c ??
+                                'Fallback'),
+                        style: TextStyle(
+                          color: context.xaneoTextPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                          fontFamily: null,
+                        ),
+                      ),
+                      Text(
+                        _isPrivate
+                            ? (AppLocalizations.of(context)
+                                    ?.podpiskaTolkoPoPriglasheniyu_99c3 ??
+                                'Fallback')
+                            : (AppLocalizations.of(context)
+                                    ?.lyuboyMozhetNaytiIPodpisatsya_8579 ??
+                                'Fallback'),
+                        style: const TextStyle(
+                          color: Color(0xFF888888),
+                          fontSize: 12,
+                          fontFamily: null,
+                        ),
+                      ),
+                    ],
                   ),
+                ),
+                Switch.adaptive(
+                  value: _isPrivate,
+                  activeTrackColor: context.xaneoTextPrimary,
+                  onChanged: (val) {
+                    setState(() {
+                      _isPrivate = val;
+                    });
+                  },
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-      ],
+
+          // Если канал публичный — поле ввода юзернейма
+          if (!_isPrivate) ...[
+            SizedBox(height: 12),
+            TextField(
+              controller: _usernameController,
+              style: TextStyle(color: context.xaneoTextPrimary, fontSize: 16),
+              decoration: InputDecoration(
+                hintText: (AppLocalizations.of(context)
+                        ?.ssylkanikneymKanalaMychannel_79f6 ??
+                    'Fallback'),
+                hintStyle:
+                    const TextStyle(color: Color(0xFF666666), fontSize: 14.5),
+                prefixText: '@ ',
+                prefixStyle: TextStyle(
+                    color: context.xaneoTextPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              ),
+            ),
+          ],
+
+          if (_errorMessage != null) ...[
+            const SizedBox(height: 14),
+            Text(
+              _errorMessage!,
+              style: const TextStyle(
+                color: Color(0xFFFF5555),
+                fontSize: 13,
+                fontFamily: null,
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 20),
+        ],
+      ),
+      action: FilledButton(
+        onPressed: _isLoading ? null : _handleCreateChannel,
+        child: _isLoading
+            ? const SizedBox.square(
+                dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            : Text(AppLocalizations.of(context)?.sozdatKanal_9022 ?? 'Create'),
+      ),
     );
   }
 }

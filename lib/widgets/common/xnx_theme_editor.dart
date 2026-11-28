@@ -6,16 +6,19 @@ import 'package:flutter/material.dart';
 import '../../l10n/appearance_strings.dart';
 import '../../models/xnx_theme.dart';
 import 'xnx_import_tile.dart';
+import 'custom_toast.dart';
+import 'inline_dropdown.dart';
 
 typedef XnxColorPicker = Future<Color?> Function(
     BuildContext context, Color initial, String title);
 
-class XnxThemeEditor extends StatelessWidget {
+class XnxThemeEditor extends StatefulWidget {
   const XnxThemeEditor({
     super.key,
     required this.theme,
     required this.isDark,
     required this.onApply,
+    this.onApplyToastColors,
     required this.onModeChanged,
     required this.onClear,
     required this.pickColor,
@@ -24,32 +27,65 @@ class XnxThemeEditor extends StatelessWidget {
   final XnxTheme? theme;
   final bool isDark;
   final Future<void> Function(String) onApply;
+  final Future<void> Function(String)? onApplyToastColors;
   final void Function(bool) onModeChanged;
   final Future<void> Function() onClear;
   final XnxColorPicker pickColor;
 
   static const groups = <String, List<String>>{
     'interface': [
-      'bg', 'bg-secondary', 'surface', 'surface-hover', 'border', 'accent',
+      'bg',
+      'bg-secondary',
+      'surface',
+      'surface-hover',
+      'border',
+      'accent',
     ],
     'messageGroup': [
-      'text', 'text-secondary', 'text-muted', 'message-incoming-bg',
-      'message-incoming-text', 'message-outgoing-bg', 'message-outgoing-text',
+      'text',
+      'text-secondary',
+      'text-muted',
+      'message-incoming-bg',
+      'message-incoming-text',
+      'message-outgoing-bg',
+      'message-outgoing-text',
     ],
     'controls': [
-      'btn-primary-bg', 'btn-primary-text', 'progress-bg', 'progress-fill',
+      'btn-primary-bg',
+      'btn-primary-text',
+      'progress-bg',
+      'progress-fill',
     ],
   };
 
+  @override
+  State<XnxThemeEditor> createState() => _XnxThemeEditorState();
+}
+
+class _XnxThemeEditorState extends State<XnxThemeEditor> {
+  ToastType _selectedToast = ToastType.success;
+
+  XnxTheme? get theme => widget.theme;
+  bool get isDark => widget.isDark;
+
   XnxTheme get current => theme ?? XnxTheme.preset('Default').withMode(isDark);
 
-  Future<void> _apply(BuildContext context, XnxTheme updated) async {
+  Future<void> _apply(
+    BuildContext context,
+    XnxTheme updated, {
+    bool toastColors = false,
+  }) async {
     try {
-      await onApply(updated.toSource());
+      final save = toastColors
+          ? widget.onApplyToastColors ?? widget.onApply
+          : widget.onApply;
+      await save(updated.toSource());
     } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppearanceStrings.of(context).get('applyError', error))),
+        CustomToast.show(
+          context,
+          AppearanceStrings.of(context).get('applyError', error),
+          type: ToastType.error,
         );
       }
     }
@@ -72,14 +108,18 @@ class XnxThemeEditor extends StatelessWidget {
         bytes: Uint8List.fromList(utf8.encode(source)),
       );
       if (path != null && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppearanceStrings.of(context).get('exportSuccess'))),
+        CustomToast.show(
+          context,
+          AppearanceStrings.of(context).get('exportSuccess'),
+          type: ToastType.success,
         );
       }
     } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppearanceStrings.of(context).get('exportError', error))),
+        CustomToast.show(
+          context,
+          AppearanceStrings.of(context).get('exportError', error),
+          type: ToastType.error,
         );
       }
     }
@@ -101,28 +141,55 @@ class XnxThemeEditor extends StatelessWidget {
         Colors.grey;
   }
 
-  String _hex(Color color) =>
-      '#${color.toARGB32().toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+  String _hex(Color color, {required bool includeAlpha}) {
+    final argb =
+        color.toARGB32().toRadixString(16).padLeft(8, '0').toUpperCase();
+    final alpha = argb.substring(0, 2);
+    return '#${argb.substring(2)}${includeAlpha && alpha != 'FF' ? alpha : ''}';
+  }
 
   Future<void> _editColor(
-      BuildContext context, String key, String label) async {
-    final chosen = await pickColor(context, _color(key), label);
+      BuildContext context, String key, String label, Color initial) async {
+    final chosen = await widget.pickColor(context, initial, label);
     if (chosen != null && context.mounted) {
-      await _apply(context, current.withColor(key, chosen, isDark));
+      await _applyColor(context, key, chosen);
     }
+  }
+
+  Future<void> _applyColor(BuildContext context, String key, Color color) {
+    final isToast = key.startsWith('toast-');
+    final active = isToast && theme == null
+        ? XnxTheme('', {
+            'meta': <String, Object>{'name': 'Xaneo'},
+            'default-mode': isDark ? 'dark' : 'light',
+          })
+        : current;
+    return _apply(
+      context,
+      active.withColor(key, color, isDark, cssHexAlpha: isToast),
+      toastColors: isToast,
+    );
   }
 
   void _editHex(BuildContext context, String key, String raw) {
     final value = raw.trim();
     final digits = value.startsWith('#') ? value.substring(1) : value;
-    if (!RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(digits)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppearanceStrings.of(context).get('invalidHex'))),
+    final isToast = key.startsWith('toast-');
+    final pattern =
+        isToast ? r'^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$' : r'^[0-9a-fA-F]{6}$';
+    if (!RegExp(pattern).hasMatch(digits)) {
+      CustomToast.show(
+        context,
+        AppearanceStrings.of(context)
+            .get(isToast ? 'invalidToastHex' : 'invalidHex'),
+        type: ToastType.warning,
       );
       return;
     }
-    final color = Color(int.parse('FF$digits', radix: 16));
-    _apply(context, current.withColor(key, color, isDark));
+    final rgb = digits.substring(0, 6);
+    final alpha = digits.length == 8 ? digits.substring(6) : 'FF';
+    final color = Color(int.parse('$alpha$rgb', radix: 16));
+    _applyColor(context, key, color);
   }
 
   Widget _bubble(Color bg, Color fg, String text) => Container(
@@ -169,17 +236,22 @@ class XnxThemeEditor extends StatelessWidget {
           padding: const EdgeInsets.all(14),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(strings.get('preview'), style: TextStyle(color: _color('text'))),
+            Text(strings.get('preview'),
+                style: TextStyle(color: _color('text'))),
             const Spacer(),
             Align(
                 alignment: Alignment.centerLeft,
-                child: _bubble(_color('message-incoming-bg'),
-                    _color('message-incoming-text'), strings.get('previewIncoming'))),
+                child: _bubble(
+                    _color('message-incoming-bg'),
+                    _color('message-incoming-text'),
+                    strings.get('previewIncoming'))),
             const SizedBox(height: 8),
             Align(
                 alignment: Alignment.centerRight,
-                child: _bubble(_color('message-outgoing-bg'),
-                    _color('message-outgoing-text'), strings.get('previewOutgoing'))),
+                child: _bubble(
+                    _color('message-outgoing-bg'),
+                    _color('message-outgoing-text'),
+                    strings.get('previewOutgoing'))),
             const Spacer(),
             Container(
                 height: 12,
@@ -192,8 +264,11 @@ class XnxThemeEditor extends StatelessWidget {
     );
   }
 
-  Widget _colorRow(BuildContext context, String key, String label) {
-    final color = _color(key);
+  Widget _colorRow(BuildContext context, String key, String label,
+      {Color? toastColor}) {
+    final color = toastColor ?? _color(key);
+    final isToast = toastColor != null;
+    final hex = _hex(color, includeAlpha: isToast);
     return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
@@ -201,11 +276,13 @@ class XnxThemeEditor extends StatelessWidget {
       subtitle: SizedBox(
         width: 110,
         child: TextFormField(
-          key: ValueKey('$key-${_hex(color)}-$isDark'),
-          initialValue: _hex(color),
-          maxLength: 7,
-          decoration: const InputDecoration(
-              isDense: true, counterText: '', hintText: '#RRGGBB'),
+          key: ValueKey('$key-$hex-$isDark'),
+          initialValue: hex,
+          maxLength: isToast ? 9 : 7,
+          decoration: InputDecoration(
+              isDense: true,
+              counterText: '',
+              hintText: isToast ? '#RRGGBBAA' : '#RRGGBB'),
           onFieldSubmitted: (value) => _editHex(context, key, value),
         ),
       ),
@@ -217,7 +294,50 @@ class XnxThemeEditor extends StatelessWidget {
               borderRadius: BorderRadius.circular(9),
               border:
                   Border.all(color: Theme.of(context).colorScheme.outline))),
-      onTap: () => _editColor(context, key, label),
+      onTap: () => _editColor(context, key, label, color),
+    );
+  }
+
+  Widget _toastColors(BuildContext context) {
+    final strings = AppearanceStrings.of(context);
+    final palette = ToastPalette(_selectedToast, theme: theme, dark: isDark);
+    String typeLabel(ToastType type) => strings.get('toast-${type.name}');
+    return ExpansionTile(
+      key: const ValueKey('xnx-toast-colors'),
+      title: Text(strings.get('toastColors')),
+      tilePadding: EdgeInsets.zero,
+      maintainState: true,
+      children: [
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final type in ToastType.values)
+                ChoiceChip(
+                  label: Text(typeLabel(type)),
+                  selected: _selectedToast == type,
+                  onSelected: (_) => setState(() => _selectedToast = type),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        ToastSurface(
+          type: _selectedToast,
+          palette: palette,
+          child: Text(strings.get('toastPreview')),
+        ),
+        const SizedBox(height: 8),
+        for (final field in ToastColor.values)
+          _colorRow(
+            context,
+            _selectedToast.colorKey(field),
+            strings.get('toast-${field.name}'),
+            toastColor: palette[field],
+          ),
+      ],
     );
   }
 
@@ -227,11 +347,13 @@ class XnxThemeEditor extends StatelessWidget {
     final active = current;
     var previewBlur = active.blurPercent.toDouble();
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(strings.get('createTheme'), style: Theme.of(context).textTheme.titleLarge),
+      Text(strings.get('createTheme'),
+          style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: 4),
       Text(strings.get('autosave')),
       const SizedBox(height: 18),
-      Text(strings.get('presets'), style: Theme.of(context).textTheme.titleMedium),
+      Text(strings.get('presets'),
+          style: Theme.of(context).textTheme.titleMedium),
       const SizedBox(height: 8),
       Wrap(spacing: 8, children: [
         for (final name in ['Graphite', 'Gruvbox', 'Paper'])
@@ -252,7 +374,7 @@ class XnxThemeEditor extends StatelessWidget {
         onSelectionChanged: (selection) {
           final dark = selection.first;
           if (theme == null) {
-            onModeChanged(dark);
+            widget.onModeChanged(dark);
           } else {
             _apply(context, theme!.withMode(dark));
           }
@@ -266,12 +388,14 @@ class XnxThemeEditor extends StatelessWidget {
         decoration: InputDecoration(labelText: strings.get('themeName')),
         onFieldSubmitted: (value) => _apply(context, active.withName(value)),
       ),
-      for (final group in groups.entries) ...[
+      for (final group in XnxThemeEditor.groups.entries) ...[
         const SizedBox(height: 14),
-        Text(strings.get(group.key), style: Theme.of(context).textTheme.titleMedium),
+        Text(strings.get(group.key),
+            style: Theme.of(context).textTheme.titleMedium),
         for (final key in group.value)
           _colorRow(context, key, strings.get(key)),
       ],
+      _toastColors(context),
       const SizedBox(height: 12),
       Text(strings.get('radius', active.radius)),
       Slider(
@@ -300,28 +424,23 @@ class XnxThemeEditor extends StatelessWidget {
                   ),
                 ],
               )),
-      DropdownButtonFormField<String>(
-        initialValue:
-            ['Inter', 'Onest', 'Geist', 'Segoe UI'].contains(active.fontFamily)
-                ? active.fontFamily
-                : null,
-        hint: Text(active.fontFamily),
-        decoration: InputDecoration(labelText: strings.get('font')),
-        items: [
-          const DropdownMenuItem(value: 'Inter', child: Text('Inter')),
-          const DropdownMenuItem(value: 'Onest', child: Text('Onest')),
-          const DropdownMenuItem(value: 'Geist', child: Text('Geist')),
-          DropdownMenuItem(value: 'Segoe UI', child: Text(strings.get('systemFont'))),
+      InlineDropdown<String>(
+        label: strings.get('font'),
+        value: active.fontFamily,
+        hint: active.fontFamily,
+        options: [
+          const InlineDropdownOption('Inter', 'Inter'),
+          const InlineDropdownOption('Onest', 'Onest'),
+          const InlineDropdownOption('Geist', 'Geist'),
+          InlineDropdownOption('Segoe UI', strings.get('systemFont')),
         ],
-        onChanged: (value) {
-          if (value != null) _apply(context, current.withFontFamily(value));
-        },
+        onChanged: (value) => _apply(context, current.withFontFamily(value)),
       ),
       const SizedBox(height: 12),
       XnxImportTile(
           themeName: theme?.name,
-          onImport: onApply,
-          onClear: onClear,
+          onImport: widget.onApply,
+          onClear: widget.onClear,
           showReset: false),
       const SizedBox(height: 14),
       FilledButton.icon(
@@ -331,7 +450,7 @@ class XnxThemeEditor extends StatelessWidget {
       const SizedBox(height: 8),
       if (theme != null)
         OutlinedButton.icon(
-            onPressed: () => onClear(),
+            onPressed: widget.onClear,
             icon: const Icon(Icons.restore),
             label: Text(strings.get('restore'))),
     ]);

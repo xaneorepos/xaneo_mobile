@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
 import '../../providers/auth_provider.dart';
 import '../../styles/app_styles.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
+import 'custom_toast.dart';
 
 class TfaVerificationDialog extends BaseCustomModal {
   const TfaVerificationDialog({super.key});
@@ -63,8 +64,10 @@ class _TfaVerificationDialogState
     _codeController.clear();
     _focusNode.requestFocus();
     final l10n = AppLocalizations.of(context)!;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(l10n.codeSent)),
+    CustomToast.show(
+      context,
+      l10n.codeSent,
+      type: ToastType.success,
     );
   }
 
@@ -90,47 +93,10 @@ class _TfaVerificationDialogState
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 46,
-                      height: 46,
-                      decoration: BoxDecoration(
-                        color: context.xaneoSurfaceElevated,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: context.xaneoDivider),
-                      ),
-                      alignment: Alignment.center,
-                      child: FaIcon(
-                        FontAwesomeIcons.shieldHalved,
-                        size: 20,
-                        color: context.xaneoTextPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l10n.twoFactorAuth,
-                            style: AppStyles.titleLarge.copyWith(
-                              color: context.xaneoTextPrimary,
-                              fontSize: 20,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            l10n.twoFactorAuthDesc,
-                            style: AppStyles.bodyMuted.copyWith(
-                              color: context.xaneoTextMuted,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                MobileModalHeader(
+                  title: Text(l10n.twoFactorAuth),
+                  subtitle: l10n.twoFactorAuthDesc,
+                  leading: const Icon(Icons.shield_outlined, size: 22),
                 ),
                 const SizedBox(height: 22),
                 Text(
@@ -170,23 +136,6 @@ class _TfaVerificationDialogState
                   decoration: InputDecoration(
                     hintText: '000000',
                     counterText: '',
-                    filled: true,
-                    fillColor: context.xaneoSurfaceElevated,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide(color: context.xaneoDivider),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide(color: context.xaneoDivider),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide(
-                        color: context.xaneoTextPrimary,
-                        width: 1.5,
-                      ),
-                    ),
                   ),
                   onChanged: (_) => setState(() {}),
                   onSubmitted: (_) => _verify(),
@@ -204,17 +153,15 @@ class _TfaVerificationDialogState
                 SizedBox(
                   width: double.infinity,
                   height: 50,
-                  child: ElevatedButton(
+                  child: FilledButton(
                     onPressed: canSubmit ? _verify : null,
-                    style: Theme.of(context).elevatedButtonTheme.style,
                     child: auth.isLoading
                         ? const SizedBox(
                             width: 20,
                             height: 20,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : Text(l10n.continueButton,
-                            style: AppStyles.buttonText),
+                        : Text(l10n.continueButton),
                   ),
                 ),
                 const SizedBox(height: 8),

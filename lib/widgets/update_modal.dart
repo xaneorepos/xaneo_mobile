@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'common/base_custom_modal.dart';
+import 'common/mobile_modal_style.dart';
 import '../models/update/app_version_info.dart';
 import '../services/update/update_service.dart';
 import '../styles/app_styles.dart';
@@ -173,58 +174,11 @@ class _XaneoUpdateModalState extends BaseCustomModalState<XaneoUpdateModal> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Header Row
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: context.xaneoOverlay(0.08),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    Icons.system_update_rounded,
-                    color: context.xaneoTextPrimary,
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '$titleStr v${info.version}',
-                        style: TextStyle(
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.bold,
-                          color: context.xaneoTextPrimary,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitleStr,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: context.xaneoTextSecondary,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.pop(context),
-                  icon: Icon(
-                    Icons.close_rounded,
-                    color: context.xaneoTextMuted,
-                    size: 20,
-                  ),
-                ),
-              ],
+            MobileModalHeader(
+              title: Text('$titleStr v${info.version}'),
+              subtitle: subtitleStr,
+              leading: const Icon(Icons.system_update_rounded, size: 22),
+              trailing: const MobileModalCloseButton(),
             ),
             const SizedBox(height: 14),
             Divider(color: context.xaneoDivider, height: 1),
@@ -284,7 +238,7 @@ class _XaneoUpdateModalState extends BaseCustomModalState<XaneoUpdateModal> {
                   value: _downloadProgress > 0 ? _downloadProgress : null,
                   backgroundColor: context.xaneoOverlay(0.08),
                   valueColor:
-                      const AlwaysStoppedAnimation<Color>(Color(0xFF2563EB)),
+                      AlwaysStoppedAnimation<Color>(context.xaneoAccent),
                 ),
               ),
               const SizedBox(height: 8),
@@ -302,17 +256,8 @@ class _XaneoUpdateModalState extends BaseCustomModalState<XaneoUpdateModal> {
             SizedBox(
               width: double.infinity,
               height: 48,
-              child: ElevatedButton(
+              child: FilledButton(
                 onPressed: _isDownloading ? null : _handleUpdateAction,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF2563EB),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  elevation: 0,
-                ),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
@@ -354,12 +299,11 @@ class _XaneoUpdateModalState extends BaseCustomModalState<XaneoUpdateModal> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           decoration: BoxDecoration(
             color: isSelected
-                ? const Color(0xFF2563EB).withValues(alpha: 0.15)
+                ? context.xaneoAccent.withValues(alpha: 0.15)
                 : context.xaneoOverlay(0.04),
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color:
-                  isSelected ? const Color(0xFF2563EB) : context.xaneoDivider,
+              color: isSelected ? context.xaneoAccent : context.xaneoDivider,
               width: 1,
             ),
           ),
@@ -368,7 +312,7 @@ class _XaneoUpdateModalState extends BaseCustomModalState<XaneoUpdateModal> {
               IconTheme(
                 data: IconThemeData(
                   color: isSelected
-                      ? const Color(0xFF2563EB)
+                      ? context.xaneoAccent
                       : context.xaneoTextSecondary,
                 ),
                 child: iconWidget,
@@ -415,7 +359,7 @@ class _XaneoUpdateModalState extends BaseCustomModalState<XaneoUpdateModal> {
                           });
                         }
                       },
-                activeColor: const Color(0xFF2563EB),
+                activeColor: context.xaneoAccent,
                 visualDensity: VisualDensity.compact,
               ),
             ],

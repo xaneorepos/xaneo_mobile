@@ -3,8 +3,10 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:provider/provider.dart';
 import '../../providers/playback_provider.dart';
+import '../../styles/app_styles.dart';
 import 'track_artwork.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
 enum MusicPlaybackMode {
@@ -258,7 +260,7 @@ class _MusicPlaybackWidgetState extends State<MusicPlaybackWidget>
                         // Play / Pause
                         GestureDetector(
                           onTap: () {
-                            if (isPlaying) {
+                            if (isPlaying || playback.isLoading) {
                               playback.pause();
                             } else {
                               playback.resume();
@@ -284,13 +286,11 @@ class _MusicPlaybackWidgetState extends State<MusicPlaybackWidget>
                               ],
                             ),
                             child: Center(
-                              child: FaIcon(
-                                isPlaying
-                                    ? FontAwesomeIcons.pause
-                                    : FontAwesomeIcons.play,
-                                color: Colors.white,
-                                size: 14,
-                              ),
+                              child: _PlaybackGlyph(
+                                  playing: isPlaying,
+                                  loading: playback.isLoading,
+                                  color: Colors.white,
+                                  size: 14),
                             ),
                           ),
                         ),
@@ -419,7 +419,7 @@ class _MusicPlaybackWidgetState extends State<MusicPlaybackWidget>
                   // Play / Pause
                   GestureDetector(
                     onTap: () {
-                      if (isPlaying) {
+                      if (isPlaying || playback.isLoading) {
                         playback.pause();
                       } else {
                         playback.resume();
@@ -433,13 +433,11 @@ class _MusicPlaybackWidgetState extends State<MusicPlaybackWidget>
                         shape: BoxShape.circle,
                       ),
                       child: Center(
-                        child: FaIcon(
-                          isPlaying
-                              ? FontAwesomeIcons.pause
-                              : FontAwesomeIcons.play,
-                          color: Colors.white,
-                          size: 13,
-                        ),
+                        child: _PlaybackGlyph(
+                            playing: isPlaying,
+                            loading: playback.isLoading,
+                            color: Colors.white,
+                            size: 13),
                       ),
                     ),
                   ),
@@ -619,7 +617,9 @@ class _MusicPlaybackWidgetState extends State<MusicPlaybackWidget>
               ),
               const SizedBox(width: 16),
               GestureDetector(
-                onTap: () => isPlaying ? playback.pause() : playback.resume(),
+                onTap: () => isPlaying || playback.isLoading
+                    ? playback.pause()
+                    : playback.resume(),
                 child: Container(
                   width: 48,
                   height: 48,
@@ -628,13 +628,11 @@ class _MusicPlaybackWidgetState extends State<MusicPlaybackWidget>
                     shape: BoxShape.circle,
                   ),
                   child: Center(
-                    child: FaIcon(
-                      isPlaying
-                          ? FontAwesomeIcons.pause
-                          : FontAwesomeIcons.play,
-                      color: Colors.white,
-                      size: 20,
-                    ),
+                    child: _PlaybackGlyph(
+                        playing: isPlaying,
+                        loading: playback.isLoading,
+                        color: Colors.white,
+                        size: 20),
                   ),
                 ),
               ),
@@ -775,11 +773,10 @@ class MusicFullPlayerModal extends BaseCustomModal {
   const MusicFullPlayerModal({super.key});
 
   static Future<void> show(BuildContext context) {
-    return showModalBottomSheet(
+    return BaseCustomModal.show<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => const MusicFullPlayerModal(),
+      enableDrag: true,
+      child: const MusicFullPlayerModal(),
     );
   }
 
@@ -789,11 +786,6 @@ class MusicFullPlayerModal extends BaseCustomModal {
 
 class _MusicFullPlayerModalState
     extends BaseCustomModalState<MusicFullPlayerModal> {
-  // The player deliberately uses light controls throughout. Keep its surface
-  // dark in both app themes so those controls retain sufficient contrast.
-  @override
-  Color backgroundColor(BuildContext context) => const Color(0xFF141416);
-
   @override
   double get initialExtent => 0.78;
 
@@ -844,30 +836,15 @@ class _MusicFullPlayerModalState
     return SingleChildScrollView(
       controller: scrollController,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: EdgeInsets.zero,
         child: Column(
           children: [
             const SizedBox(height: 8),
 
             // Верхняя шапка модалки
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  (AppLocalizations.of(context)?.music ?? 'Музыка'),
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.6),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.1,
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.keyboard_arrow_down_rounded,
-                      color: Colors.white, size: 28),
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
+            MobileModalHeader(
+              title: Text(AppLocalizations.of(context)?.music ?? 'Музыка'),
+              trailing: const MobileModalCloseButton(),
             ),
 
             const SizedBox(height: 16),
@@ -916,8 +893,8 @@ class _MusicFullPlayerModalState
               textAlign: TextAlign.center,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: context.xaneoTextPrimary,
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
                 fontFamily: null,
@@ -933,7 +910,7 @@ class _MusicFullPlayerModalState
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.6),
+                color: context.xaneoTextSecondary,
                 fontSize: 14,
                 fontFamily: null,
               ),
@@ -947,9 +924,9 @@ class _MusicFullPlayerModalState
                 trackHeight: 4,
                 thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-                activeTrackColor: const Color(0xFF3B82F6),
-                inactiveTrackColor: Colors.white.withValues(alpha: 0.15),
-                thumbColor: const Color(0xFF60A5FA),
+                activeTrackColor: context.xaneoAccent,
+                inactiveTrackColor: context.xaneoOverlay(.15),
+                thumbColor: context.xaneoAccent,
               ),
               child: Slider(
                 value: progress.clamp(0.0, 1.0),
@@ -983,7 +960,7 @@ class _MusicFullPlayerModalState
                   Text(
                     _formatDuration(displayPos),
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.6),
+                      color: context.xaneoTextSecondary,
                       fontSize: 12,
                       fontFamily: null,
                     ),
@@ -991,7 +968,7 @@ class _MusicFullPlayerModalState
                   Text(
                     _formatDuration(duration),
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.6),
+                      color: context.xaneoTextSecondary,
                       fontSize: 12,
                       fontFamily: null,
                     ),
@@ -1008,8 +985,8 @@ class _MusicFullPlayerModalState
               children: [
                 // Перемотка на -10 сек
                 IconButton(
-                  icon: const Icon(Icons.replay_10_rounded,
-                      color: Colors.white70, size: 28),
+                  icon: Icon(Icons.replay_10_rounded,
+                      color: context.xaneoTextSecondary, size: 28),
                   onPressed: () {
                     final newPos = position - const Duration(seconds: 10);
                     playback
@@ -1023,8 +1000,8 @@ class _MusicFullPlayerModalState
                   icon: FaIcon(
                     FontAwesomeIcons.backwardStep,
                     color: (playback.hasPrevious || position.inSeconds > 3)
-                        ? Colors.white
-                        : Colors.white24,
+                        ? context.xaneoTextPrimary
+                        : context.xaneoTextMuted,
                     size: 22,
                   ),
                   onPressed: () => playback.playPrevious(),
@@ -1032,50 +1009,40 @@ class _MusicFullPlayerModalState
                 ),
 
                 // Play / Pause
-                GestureDetector(
-                  onTap: () {
-                    if (isPlaying) {
-                      playback.pause();
-                    } else {
-                      playback.resume();
-                    }
-                  },
-                  child: Container(
-                    width: 64,
-                    height: 64,
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF3B82F6), Color(0xFF1D4ED8)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color:
-                              const Color(0xFF3B82F6).withValues(alpha: 0.45),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    child: Center(
-                      child: FaIcon(
-                        isPlaying
-                            ? FontAwesomeIcons.pause
-                            : FontAwesomeIcons.play,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
+                IconButton.filled(
+                  tooltip: isPlaying || playback.isLoading
+                      ? 'Пауза'
+                      : 'Воспроизвести',
+                  style: IconButton.styleFrom(
+                    backgroundColor: Theme.of(context)
+                        .filledButtonTheme
+                        .style
+                        ?.backgroundColor
+                        ?.resolve(const {}),
+                    foregroundColor: Theme.of(context)
+                        .filledButtonTheme
+                        .style
+                        ?.foregroundColor
+                        ?.resolve(const {}),
+                    fixedSize: const Size.square(56),
+                    shape: const CircleBorder(),
                   ),
+                  onPressed: isPlaying || playback.isLoading
+                      ? playback.pause
+                      : playback.resume,
+                  icon: _PlaybackGlyph(
+                      playing: isPlaying,
+                      loading: playback.isLoading,
+                      size: 22),
                 ),
 
                 // Следующий трек
                 IconButton(
                   icon: FaIcon(
                     FontAwesomeIcons.forwardStep,
-                    color: playback.hasNext ? Colors.white : Colors.white24,
+                    color: playback.hasNext
+                        ? context.xaneoTextPrimary
+                        : context.xaneoTextMuted,
                     size: 22,
                   ),
                   onPressed:
@@ -1085,8 +1052,8 @@ class _MusicFullPlayerModalState
 
                 // Перемотка на +10 сек
                 IconButton(
-                  icon: const Icon(Icons.forward_10_rounded,
-                      color: Colors.white70, size: 28),
+                  icon: Icon(Icons.forward_10_rounded,
+                      color: context.xaneoTextSecondary, size: 28),
                   onPressed: () {
                     final newPos = position + const Duration(seconds: 10);
                     playback.seek(newPos > duration ? duration : newPos);
@@ -1107,8 +1074,8 @@ class _MusicFullPlayerModalState
                   icon: Icon(
                     Icons.shuffle_rounded,
                     color: playback.isShuffle
-                        ? const Color(0xFF3B82F6)
-                        : Colors.white38,
+                        ? context.xaneoAccent
+                        : context.xaneoTextMuted,
                     size: 22,
                   ),
                   onPressed: () => playback.toggleShuffle(),
@@ -1124,8 +1091,8 @@ class _MusicFullPlayerModalState
                         ? Icons.repeat_one_rounded
                         : Icons.repeat_rounded,
                     color: playback.loopMode != LoopMode.off
-                        ? const Color(0xFF3B82F6)
-                        : Colors.white38,
+                        ? context.xaneoAccent
+                        : context.xaneoTextMuted,
                     size: 22,
                   ),
                   onPressed: () => playback.toggleLoopMode(),
@@ -1142,15 +1109,15 @@ class _MusicFullPlayerModalState
 
             // Список треков / плейлист
             if (playback.playlist.isNotEmpty) ...[
-              Divider(color: Colors.white.withValues(alpha: 0.1), height: 1),
+              Divider(color: context.xaneoDivider, height: 1),
               const SizedBox(height: 12),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
                     '${AppLocalizations.of(context)?.spisokMuzyki_57d0 ?? 'Плейлист'} (${playback.playlist.length})',
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: context.xaneoTextPrimary,
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1171,12 +1138,12 @@ class _MusicFullPlayerModalState
                     margin: const EdgeInsets.only(bottom: 6),
                     decoration: BoxDecoration(
                       color: isCurrent
-                          ? const Color(0xFF3B82F6).withValues(alpha: 0.15)
-                          : Colors.white.withValues(alpha: 0.03),
+                          ? context.xaneoAccent.withValues(alpha: 0.15)
+                          : context.xaneoOverlay(.03),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: isCurrent
-                            ? const Color(0xFF3B82F6).withValues(alpha: 0.4)
+                            ? context.xaneoAccent.withValues(alpha: 0.4)
                             : Colors.transparent,
                       ),
                     ),
@@ -1189,8 +1156,8 @@ class _MusicFullPlayerModalState
                                 : Icons.play_arrow_rounded)
                             : Icons.music_note_rounded,
                         color: isCurrent
-                            ? const Color(0xFF60A5FA)
-                            : Colors.white54,
+                            ? context.xaneoAccent
+                            : context.xaneoTextSecondary,
                         size: 20,
                       ),
                       title: Text(
@@ -1199,8 +1166,8 @@ class _MusicFullPlayerModalState
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: isCurrent
-                              ? const Color(0xFF60A5FA)
-                              : Colors.white,
+                              ? context.xaneoAccent
+                              : context.xaneoTextPrimary,
                           fontWeight:
                               isCurrent ? FontWeight.bold : FontWeight.normal,
                           fontSize: 13,
@@ -1211,7 +1178,7 @@ class _MusicFullPlayerModalState
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.5),
+                          color: context.xaneoTextSecondary,
                           fontSize: 11,
                         ),
                       ),
@@ -1228,6 +1195,38 @@ class _MusicFullPlayerModalState
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PlaybackGlyph extends StatelessWidget {
+  const _PlaybackGlyph({
+    required this.playing,
+    required this.loading,
+    required this.size,
+    this.color,
+  });
+
+  final bool playing;
+  final bool loading;
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) {
+      return SizedBox.square(
+        dimension: size,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: color ?? IconTheme.of(context).color,
+        ),
+      );
+    }
+    return FaIcon(
+      playing ? FontAwesomeIcons.pause : FontAwesomeIcons.play,
+      color: color,
+      size: size,
     );
   }
 }

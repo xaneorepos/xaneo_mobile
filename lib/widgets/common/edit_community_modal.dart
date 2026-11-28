@@ -12,6 +12,8 @@ import '../../services/chat/group_channel_service.dart';
 import '../../styles/app_styles.dart';
 import 'avatar_cropper.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
+import 'inline_dropdown.dart';
 import 'create_channel_modal.dart';
 import 'create_group_modal.dart';
 import '../emoji_picker_panel.dart';
@@ -325,119 +327,111 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
+    return MobileModalFormLayout(
+      header: _identityHeader(),
       controller: widget.scrollController,
-      padding: const EdgeInsets.only(bottom: 20),
-      children: [
-        _identityHeader(),
-        const SizedBox(height: 20),
-        _field(l10n.text('messenger.editChat.name'), _name, maxLength: 100),
-        _field(
-          l10n.text('messenger.editChat.description'),
-          _description,
-          maxLength: 500,
-          maxLines: 3,
-        ),
-        const SizedBox(height: 14),
-        _settingsSwitchCard(
-          title: l10n.text(
-            _isPrivate
-                ? 'messenger.editChat.private'
-                : 'messenger.editChat.public',
-          ),
-          subtitle: _isPrivate
-              ? l10n.text('messenger.editChat.inviteOnly')
-              : (widget.isGroup
-                  ? l10n.text('messenger.editChat.publicJoin')
-                  : l10n.text('messenger.editChat.publicSubscribe')),
-          value: _isPrivate,
-          icon: _isPrivate ? FontAwesomeIcons.lock : FontAwesomeIcons.globe,
-          onChanged: (v) => setState(() => _isPrivate = v),
-        ),
-        if (!_isPrivate)
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _field(l10n.text('messenger.editChat.name'), _name, maxLength: 100),
           _field(
-            l10n.text('messenger.editChat.nickname'),
-            _username,
-            prefix: '@',
-            maxLength: 50,
+            l10n.text('messenger.editChat.description'),
+            _description,
+            maxLength: 500,
+            maxLines: 3,
           ),
-        if (_isPrivate && (data['invite_link']?.toString().isNotEmpty ?? false))
-          _readOnlyValue(l10n.text('messenger.editChat.inviteLink'),
-              'xaneo.ru/${data['invite_link']}'),
-        if (widget.isGroup) ...[
-          _sectionTitle(l10n.text('messenger.editChat.groupCalls')),
+          const SizedBox(height: 14),
           _settingsSwitchCard(
-              title: l10n.text('messenger.editChat.groupCalls'),
-              subtitle: l10n.text('messenger.editChat.groupCallsDesc'),
-              icon: FontAwesomeIcons.phone,
-              value: _groupCallsEnabled,
-              onChanged: (v) => setState(() => _groupCallsEnabled = v)),
-        ] else ...[
-          _sectionTitle(l10n.text('messenger.editChat.discussionGroup')),
-          DropdownButtonFormField<String>(
-            initialValue: _groups.any((g) =>
-                    g.id.replaceFirst('group_', '') == _discussionGroupId)
-                ? _discussionGroupId
-                : null,
-            decoration:
-                _inputDecoration(l10n.text('messenger.editChat.notLinked')),
-            items: [
-              DropdownMenuItem(
-                  value: null,
-                  child: Text(l10n.text('messenger.editChat.notLinked'))),
-              ..._groups.map((g) => DropdownMenuItem(
-                  value: g.id.replaceFirst('group_', ''), child: Text(g.name)))
-            ],
-            onChanged: (v) => setState(() => _discussionGroupId = v),
-          ),
-        ],
-        if (_canManage || _isCreator) _adminPermissions(),
-        if (!widget.isGroup && _canManage) _reactionSettings(),
-        if (widget.isGroup && _canManage) _slowModeSettings(),
-        if (_error != null) _errorBanner(_error!),
-        const SizedBox(height: 20),
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: ElevatedButton(
-            onPressed: _saving ? null : _save,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: context.xaneoTextPrimary,
-              foregroundColor: Theme.of(context).scaffoldBackgroundColor,
-              padding: EdgeInsets.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-              elevation: 0,
+            title: l10n.text(
+              _isPrivate
+                  ? 'messenger.editChat.private'
+                  : 'messenger.editChat.public',
             ),
-            child: _saving
-                ? SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: context.xaneoSurface,
-                    ),
-                  )
-                : Text(
-                    l10n.text('common.save'),
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: null,
-                    ),
-                  ),
+            subtitle: _isPrivate
+                ? l10n.text('messenger.editChat.inviteOnly')
+                : (widget.isGroup
+                    ? l10n.text('messenger.editChat.publicJoin')
+                    : l10n.text('messenger.editChat.publicSubscribe')),
+            value: _isPrivate,
+            icon: _isPrivate ? FontAwesomeIcons.lock : FontAwesomeIcons.globe,
+            onChanged: (v) => setState(() => _isPrivate = v),
           ),
+          if (!_isPrivate)
+            _field(
+              l10n.text('messenger.editChat.nickname'),
+              _username,
+              prefix: '@',
+              maxLength: 50,
+            ),
+          if (_isPrivate &&
+              (data['invite_link']?.toString().isNotEmpty ?? false))
+            _readOnlyValue(l10n.text('messenger.editChat.inviteLink'),
+                'xaneo.ru/${data['invite_link']}'),
+          if (widget.isGroup) ...[
+            _sectionTitle(l10n.text('messenger.editChat.groupCalls')),
+            _settingsSwitchCard(
+                title: l10n.text('messenger.editChat.groupCalls'),
+                subtitle: l10n.text('messenger.editChat.groupCallsDesc'),
+                icon: FontAwesomeIcons.phone,
+                value: _groupCallsEnabled,
+                onChanged: (v) => setState(() => _groupCallsEnabled = v)),
+          ] else ...[
+            _sectionTitle(l10n.text('messenger.editChat.discussionGroup')),
+            InlineDropdown<String?>(
+              value: _groups.any((group) =>
+                      group.id.replaceFirst('group_', '') == _discussionGroupId)
+                  ? _discussionGroupId
+                  : null,
+              options: [
+                InlineDropdownOption(null, l10n.text('messenger.editChat.notLinked')),
+                for (final group in _groups)
+                  InlineDropdownOption(group.id.replaceFirst('group_', ''), group.name),
+              ],
+              onChanged: _saving ? null : (value) => setState(() => _discussionGroupId = value),
+            ),
+          ],
+          if (_canManage || _isCreator) _adminPermissions(),
+          if (!widget.isGroup && _canManage) _reactionSettings(),
+          if (widget.isGroup && _canManage) _slowModeSettings(),
+          if (_error != null) _errorBanner(_error!),
+          const SizedBox(height: 20),
+        ],
+      ),
+      action: SizedBox(
+        width: double.infinity,
+        height: 52,
+        child: FilledButton(
+          onPressed: _saving ? null : _save,
+          child: _saving
+              ? SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: context.xaneoSurface,
+                  ),
+                )
+              : Text(
+                  l10n.text('common.save'),
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: null,
+                  ),
+                ),
         ),
-        const SizedBox(height: 12),
-      ],
+      ),
     );
   }
 
   Widget _identityHeader() {
     final avatar = data['avatar_url']?.toString();
-    return Row(children: [
-      GestureDetector(
+    return MobileModalHeader(
+      title: Text(l10n.text(widget.isGroup
+          ? 'messenger.editChat.editGroupTitle'
+          : 'messenger.editChat.editChannelTitle')),
+      subtitle: l10n.text('messenger.editChat.avatarHint'),
+      leading: GestureDetector(
         onTap: _pickAvatar,
         child: Stack(children: [
           Container(
@@ -479,29 +473,8 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
               )),
         ]),
       ),
-      const SizedBox(width: 16),
-      Expanded(
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(
-            l10n.text(widget.isGroup
-                ? 'messenger.editChat.editGroupTitle'
-                : 'messenger.editChat.editChannelTitle'),
-            style: TextStyle(
-                color: context.xaneoTextPrimary,
-                fontSize: 19,
-                fontWeight: FontWeight.w600,
-                fontFamily: null,
-                letterSpacing: -.4)),
-        const SizedBox(height: 2),
-        Text(l10n.text('messenger.editChat.avatarHint'),
-            style: const TextStyle(
-                color: Color(0xFF999999),
-                fontSize: 12.5,
-                fontFamily: null,
-                letterSpacing: -.2)),
-      ])),
-    ]);
+      trailing: const MobileModalCloseButton(),
+    );
   }
 
   Widget _field(String label, TextEditingController controller,
@@ -522,18 +495,9 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
   }
 
   InputDecoration _inputDecoration(String label) => InputDecoration(
-      hintText: label,
-      hintStyle: const TextStyle(color: Color(0xFF666666), fontSize: 15),
-      filled: true,
-      fillColor: context.xaneoOverlay(.05),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-      enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-      focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: context.xaneoTextMuted)));
+        hintText: label,
+        hintStyle: const TextStyle(color: Color(0xFF666666), fontSize: 15),
+      );
   Widget _sectionTitle(String text) => Padding(
       padding: const EdgeInsets.only(top: 22, bottom: 8),
       child: Text(text,

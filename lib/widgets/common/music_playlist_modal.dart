@@ -10,6 +10,7 @@ import 'track_artwork.dart';
 import '../../utils/audio_metadata.dart';
 import '../../styles/app_styles.dart';
 import 'base_custom_modal.dart';
+import 'mobile_modal_style.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
 /// Модальное окно списка музыки для мобильного приложения в черно-белых тонах
@@ -331,64 +332,13 @@ class _MusicPlaylistModalState
         return Column(
           children: [
             // Шапка модального окна
-            Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: context.xaneoOverlay(0.1),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: context.xaneoOverlay(0.2),
-                      width: 1,
-                    ),
-                  ),
-                  child: Center(
-                    child: Icon(
-                      Icons.queue_music_rounded,
-                      color: context.xaneoTextPrimary,
-                      size: 20,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        (AppLocalizations.of(context)?.spisokMuzyki_57d0 ??
-                            'Список музыки'),
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: context.xaneoTextPrimary,
-                          fontFamily: null,
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        '${AppLocalizations.of(context)?.music ?? 'Треков'}: ${items.length}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: context.xaneoTextMuted,
-                          fontFamily: null,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  icon: Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    color: context.xaneoTextSecondary,
-                    size: 28,
-                  ),
-                  onPressed: () => Navigator.of(context).pop(),
-                  tooltip: 'Закрыть',
-                ),
-              ],
+            MobileModalHeader(
+              title: Text(AppLocalizations.of(context)?.spisokMuzyki_57d0 ??
+                  'Список музыки'),
+              subtitle:
+                  '${AppLocalizations.of(context)?.music ?? 'Треков'}: ${items.length}',
+              leading: const Icon(Icons.queue_music_rounded, size: 22),
+              trailing: const MobileModalCloseButton(),
             ),
 
             const SizedBox(height: 8),

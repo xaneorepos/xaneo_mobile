@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 import '../../config/app_config.dart';
+import '../../l10n/account_localizations.dart';
 import '../../providers/auth_provider.dart';
 import '../../screens/main/main_screen.dart';
 import '../../styles/app_styles.dart';
 import '../../widgets/common/auth_settings_modal.dart';
 import '../../widgets/common/auth_theme_toggle_button.dart';
+import '../../widgets/common/mobile_accounts_modal.dart';
 import '../../widgets/common/notification_login_dialog.dart';
 import 'register_screen.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
+
+import 'auth_screen_layout.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -30,12 +34,6 @@ class _LoginScreenState extends State<LoginScreen>
   void initState() {
     super.initState();
     _usernameController.addListener(_onUsernameChanged);
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future.delayed(AppStyles.animationFast, () {
-        if (mounted) _usernameFocusNode.requestFocus();
-      });
-    });
   }
 
   @override
@@ -62,6 +60,16 @@ class _LoginScreenState extends State<LoginScreen>
     if (_authV2LoginStarted) {
       setState(() => _authV2LoginStarted = false);
       _usernameFocusNode.requestFocus();
+    }
+  }
+
+  Future<void> _openQuickSignIn() async {
+    _usernameFocusNode.unfocus();
+    final signedIn = await MobileAccountsModal.showForSignIn(context);
+    if (!mounted || !signedIn) return;
+    // The app's home already switches from LoginScreen to MainScreen.
+    if (ModalRoute.of(context)?.settings.name != Navigator.defaultRouteName) {
+      _completeNotificationLogin();
     }
   }
 
@@ -98,122 +106,113 @@ class _LoginScreenState extends State<LoginScreen>
           ),
         ],
       ),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 20),
-              Center(
-                child: Image.asset(
-                  'assets/images/logo.png',
-                  height: 60,
-                  width: 60,
-                  color: context.xaneoTextPrimary,
-                  colorBlendMode: BlendMode.srcIn,
-                  errorBuilder: (context, error, stackTrace) => Center(
-                      child: FaIcon(FontAwesomeIcons.comments,
-                          color: context.xaneoTextPrimary, size: 50)),
-                ),
-              ),
-              const Spacer(flex: 1),
-              AnimatedSwitcher(
-                duration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : AppStyles.animationMedium,
-                switchInCurve: AppStyles.curveEaseOut,
-                switchOutCurve: AppStyles.curveEaseIn,
-                transitionBuilder: (Widget child, Animation<double> animation) {
-                  return FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0.0, 0.1),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  );
-                },
-                child: _authV2LoginStarted
-                    ? NotificationLoginPanel(
-                        key: const ValueKey('auth-v2-login'),
-                        identifier: _usernameController.text.trim(),
-                        onCancelled: _goBack,
-                        onSuccess: _completeNotificationLogin,
-                      )
-                    : _buildUsernameStep(key: const ValueKey('step0')),
-              ),
-              const SizedBox(height: 32),
-              const Spacer(flex: 2),
-              if (!_authV2LoginStarted) ...[
-                SizedBox(
-                  width: double.infinity,
-                  height: 56,
-                  child: ElevatedButton(
-                    onPressed: isLoading
-                        ? null
-                        : _isUsernameValid
-                            ? _goToNextStep
-                            : null,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: context.xaneoTextPrimary,
-                      disabledBackgroundColor: context.xaneoOverlay(0.24),
-                      foregroundColor:
-                          Theme.of(context).scaffoldBackgroundColor,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16)),
-                      elevation: 0,
-                    ),
-                    child: isLoading
-                        ? SizedBox(
-                            height: 24,
-                            width: 24,
-                            child: CircularProgressIndicator(
-                                color:
-                                    Theme.of(context).scaffoldBackgroundColor,
-                                strokeWidth: 2))
-                        : Text(
-                            AppLocalizations.of(context)?.prodolzhit_e9c3 ??
-                                'Continue',
-                            style: AppStyles.buttonText.copyWith(
-                              color: Theme.of(context).scaffoldBackgroundColor,
-                            )),
-                  ),
-                ),
-                const SizedBox(height: 16),
-              ],
-              if (!_authV2LoginStarted)
-                Center(
-                  child: TextButton(
-                    onPressed: () {
-                      Navigator.of(context).push(PageRouteBuilder(
-                        pageBuilder: (context, anim, secAnim) =>
-                            const RegisterScreen(),
-                        transitionsBuilder: (c, anim, secAnim, child) =>
-                            FadeTransition(opacity: anim, child: child),
-                        transitionDuration: AppStyles.animationMedium,
-                      ));
-                    },
-                    child: Text(
-                      (AppLocalizations.of(context)?.sozdatXaneoId_4033 ??
-                          'Fallback'),
-                      style: AppStyles.bodyMedium.copyWith(
-                        color: context.xaneoTextPrimary,
-                      ),
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 32),
+      body: AuthScreenLayout(
+        formBuilder: (tablet, showBrand) => Column(
+          mainAxisSize: tablet ? MainAxisSize.min : MainAxisSize.max,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (showBrand) ...[
+              if (!tablet) const SizedBox(height: 20),
+              const Center(child: AuthBrandMark(size: 60)),
+              if (tablet) const SizedBox(height: 24),
             ],
-          ),
+            if (!tablet) const Spacer(),
+            AnimatedSwitcher(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : AppStyles.animationMedium,
+              switchInCurve: AppStyles.curveEaseOut,
+              switchOutCurve: AppStyles.curveEaseIn,
+              transitionBuilder: (Widget child, Animation<double> animation) {
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: const Offset(0.0, 0.1),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                );
+              },
+              child: _authV2LoginStarted
+                  ? NotificationLoginPanel(
+                      key: const ValueKey('auth-v2-login'),
+                      identifier: _usernameController.text.trim(),
+                      onCancelled: _goBack,
+                      onSuccess: _completeNotificationLogin,
+                    )
+                  : _buildUsernameStep(
+                      key: const ValueKey('step0'),
+                      isLoading: isLoading,
+                    ),
+            ),
+            const SizedBox(height: 32),
+            if (!tablet) const Spacer(flex: 2),
+            if (!_authV2LoginStarted) ...[
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: ElevatedButton(
+                  onPressed: isLoading
+                      ? null
+                      : _isUsernameValid
+                          ? _goToNextStep
+                          : null,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: context.xaneoTextPrimary,
+                    disabledBackgroundColor: context.xaneoOverlay(0.24),
+                    foregroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16)),
+                    elevation: 0,
+                  ),
+                  child: isLoading
+                      ? SizedBox(
+                          height: 24,
+                          width: 24,
+                          child: CircularProgressIndicator(
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                              strokeWidth: 2))
+                      : Text(
+                          AppLocalizations.of(context)?.prodolzhit_e9c3 ??
+                              'Continue',
+                          style: AppStyles.buttonText.copyWith(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                          )),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (!_authV2LoginStarted)
+              Center(
+                child: TextButton(
+                  onPressed: () {
+                    Navigator.of(context).push(PageRouteBuilder(
+                      pageBuilder: (context, anim, secAnim) =>
+                          const RegisterScreen(),
+                      transitionsBuilder: (c, anim, secAnim, child) =>
+                          FadeTransition(opacity: anim, child: child),
+                      transitionDuration: AppStyles.animationMedium,
+                    ));
+                  },
+                  child: Text(
+                    (AppLocalizations.of(context)?.sozdatXaneoId_4033 ??
+                        'Fallback'),
+                    style: AppStyles.bodyMedium.copyWith(
+                      color: context.xaneoTextPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            if (!tablet) const SizedBox(height: 32),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildUsernameStep({Key? key}) {
+  Widget _buildUsernameStep({Key? key, required bool isLoading}) {
     return Column(
       key: key,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -250,6 +249,19 @@ class _LoginScreenState extends State<LoginScreen>
             contentPadding: EdgeInsets.symmetric(vertical: 16),
           ),
           onSubmitted: (_) => _goToNextStep(),
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: TextButton.icon(
+            onPressed: isLoading ? null : _openQuickSignIn,
+            icon: const Icon(Icons.bolt_rounded, size: 18),
+            label: Text(AccountLocalizations.of(context).text('quickSignIn')),
+            style: TextButton.styleFrom(
+              foregroundColor: context.xaneoTextPrimary,
+              minimumSize: const Size(0, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            ),
+          ),
         ),
       ],
     );

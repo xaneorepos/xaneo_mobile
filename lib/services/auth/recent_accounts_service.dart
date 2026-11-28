@@ -29,6 +29,9 @@ class RecentAccountsService {
         username: account.username,
         email: account.email,
         firstName: user['first_name']?.toString(),
+        nameEmojis: user['name_emojis'] is List
+            ? (user['name_emojis'] as List).whereType<String>().take(1).toList()
+            : const [],
         avatar: (user['avatar'] ?? user['avatar_url'])?.toString(),
         avatarGradient: user['avatar_gradient']?.toString(),
         hasAvatar: user['has_avatar'] == true ||

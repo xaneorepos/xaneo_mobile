@@ -17,6 +17,8 @@ import '../services/auth/token_storage.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 
 class VideoMessagePlayer extends StatefulWidget {
+  static const double previewDiameter = 180;
+
   final String videoUrl;
   final String? jwtToken;
   final double duration;
@@ -417,8 +419,8 @@ class _VideoMessagePlayerState extends State<VideoMessagePlayer>
     super.build(context);
     if (_hasError) {
       return Container(
-        width: 180,
-        height: 180,
+        width: VideoMessagePlayer.previewDiameter,
+        height: VideoMessagePlayer.previewDiameter,
         decoration: const BoxDecoration(
           color: Colors.black26,
           shape: BoxShape.circle,
@@ -431,8 +433,8 @@ class _VideoMessagePlayerState extends State<VideoMessagePlayer>
 
     if (!_isInitialized) {
       return Container(
-        width: 180,
-        height: 180,
+        width: VideoMessagePlayer.previewDiameter,
+        height: VideoMessagePlayer.previewDiameter,
         decoration: const BoxDecoration(
           color: Colors.black26,
           shape: BoxShape.circle,
@@ -444,8 +446,8 @@ class _VideoMessagePlayerState extends State<VideoMessagePlayer>
               if (_thumbnailData != null)
                 Image.memory(
                   _thumbnailData!,
-                  width: 180,
-                  height: 180,
+                  width: VideoMessagePlayer.previewDiameter,
+                  height: VideoMessagePlayer.previewDiameter,
                   fit: BoxFit.cover,
                 )
               else
@@ -482,8 +484,8 @@ class _VideoMessagePlayerState extends State<VideoMessagePlayer>
         alignment: Alignment.center,
         children: [
           Container(
-            width: 180,
-            height: 180,
+            width: VideoMessagePlayer.previewDiameter,
+            height: VideoMessagePlayer.previewDiameter,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               border: Border.all(color: Colors.white30, width: 2.5),
