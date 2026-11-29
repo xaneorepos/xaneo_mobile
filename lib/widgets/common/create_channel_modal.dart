@@ -146,6 +146,10 @@ class _CreateChannelModalState
         avatarGradient: result['avatar_gradient']?.toString() ??
             result['gradient']?.toString(),
         isChannel: true,
+        raw: const {
+          'can_post': true,
+          'settings_access': {'edit_info': true, 'manage_settings': true},
+        },
         isGroup: false,
         isPersonal: false,
         isFavorites: false,
@@ -153,6 +157,7 @@ class _CreateChannelModalState
             (AppLocalizations.of(context)?.kanalSozdan_1522 ?? 'Fallback'),
         lastMessageTime: DateTime.now(),
         otherUser: {
+          'is_member': true,
           'subscribers_count': 1,
           'username': !_isPrivate ? username.replaceAll('@', '') : null,
           'description': description,
@@ -161,6 +166,7 @@ class _CreateChannelModalState
         },
       );
 
+      widget.localChatRepo.setChannelPostingPermission(chatId, true);
       await widget.localChatRepo.saveChat(chat);
 
       if (!mounted) return;

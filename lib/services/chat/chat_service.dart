@@ -197,6 +197,7 @@ class ChatService {
           'chat_id': chatId,
           'limit': limit,
           'offset': offset,
+          if (chatId.startsWith('channel_')) 'include_channel_comments': '1',
         },
       );
 

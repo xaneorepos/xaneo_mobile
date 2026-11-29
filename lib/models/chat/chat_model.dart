@@ -1,3 +1,4 @@
+import 'channel_discussion_metadata.dart';
 import 'dart:convert';
 
 /// Восстанавливает тип preview, когда WebSocket/API присылает файл
@@ -307,6 +308,12 @@ class ChatModel {
     final Map<String, dynamic> otherUserMap = json['other_user'] is Map
         ? Map<String, dynamic>.from(json['other_user'] as Map)
         : <String, dynamic>{};
+
+    if (isChannel) {
+      otherUserMap.addAll(channelDiscussionMetadata(json));
+      final subscribed = json['is_subscribed'];
+      if (subscribed is bool) otherUserMap['is_member'] = subscribed;
+    }
 
     int? _parseInt(dynamic val) {
       if (val is int) return val;

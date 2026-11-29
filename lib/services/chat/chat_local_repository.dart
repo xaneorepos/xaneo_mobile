@@ -1,3 +1,5 @@
+import '../../models/chat/channel_discussion_metadata.dart';
+import '../../models/chat/channel_settings_access.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:drift/drift.dart';
@@ -18,6 +20,25 @@ class LocalChatRepository {
   int get chatSettingsRevision => _settingsRevision;
 
   LocalChatRepository(this._db, {this.userId, this.storageScope});
+
+  // A positive grant from disk may survive a role change in another client.
+  final _channelPostingPermissions = <String, bool>{};
+
+  bool canPostToChannel(String chatId) =>
+      _channelPostingPermissions[chatId] == true;
+
+  void setChannelPostingPermission(String chatId, bool allowed) {
+    _channelPostingPermissions[chatId] = allowed;
+  }
+
+  final _channelSettingsAccess = <String, ChannelSettingsAccess>{};
+
+  ChannelSettingsAccess channelSettingsAccess(String chatId) =>
+      _channelSettingsAccess[chatId] ?? const ChannelSettingsAccess();
+
+  void setChannelSettingsAccess(String chatId, ChannelSettingsAccess access) {
+    _channelSettingsAccess[chatId] = access;
+  }
 
   AppDatabase get database => _db;
 
@@ -358,6 +379,16 @@ class LocalChatRepository {
       for (final chat in chatModels)
         if (chat.id.isNotEmpty) chat.id: chat,
     };
+
+    for (final chat in snapshotById.values) {
+      if (chat.isChannel && chat.raw['settings_access'] is Map) {
+        setChannelSettingsAccess(chat.id, ChannelSettingsAccess.fromApi(chat.raw));
+      }
+      final allowed = chat.raw['can_post'];
+      if (chat.isChannel && allowed is bool) {
+        setChannelPostingPermission(chat.id, allowed);
+      }
+    }
 
     await _db.transaction(() async {
       for (final chat in snapshotById.values) {
@@ -839,7 +870,13 @@ class LocalChatRepository {
       isChannel: incoming.isChannel,
       isPersonal: incoming.isPersonal,
       isFavorites: incoming.isFavorites,
-      otherUser: incoming.otherUser,
+      otherUser: incoming.isChannel
+          ? {
+              ...channelDiscussionMetadata(existing.otherUser ?? {}),
+              ...?incoming.otherUser,
+              ...channelDiscussionMetadata(incoming.otherUser ?? {}),
+            }
+          : incoming.otherUser,
       isEncrypted:
           keepNewerLocalPreview ? existing.isEncrypted : incoming.isEncrypted,
       isArchived: incoming.isArchived,
@@ -872,7 +909,13 @@ class LocalChatRepository {
     // Merge user_profiles from existing otherUser if incoming does not have them
     Map<String, dynamic>? mergedOtherUser;
     if (incoming.otherUser != null || existing.otherUser != null) {
-      mergedOtherUser = Map<String, dynamic>.from(incoming.otherUser ?? {});
+      mergedOtherUser = {
+        if (incoming.isChannel)
+          ...channelDiscussionMetadata(existing.otherUser ?? {}),
+        ...?incoming.otherUser,
+        if (incoming.isChannel)
+          ...channelDiscussionMetadata(incoming.otherUser ?? {}),
+      };
       final existingProfiles = existing.otherUser?['user_profiles'];
       if (existingProfiles != null &&
           mergedOtherUser['user_profiles'] == null) {

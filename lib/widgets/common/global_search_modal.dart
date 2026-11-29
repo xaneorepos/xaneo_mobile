@@ -1,3 +1,4 @@
+import '../../models/chat/channel_discussion_metadata.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -282,8 +283,10 @@ class _GlobalSearchModalState extends BaseCustomModalState<GlobalSearchModal> {
         avatar: item['avatar_url']?.toString(),
         avatarGradient: item['avatar_gradient']?.toString(),
         isChannel: true,
+        raw: item,
         otherUser: {
           'is_member': isMember,
+          ...channelDiscussionMetadata(item),
         },
       );
     }
@@ -293,7 +296,15 @@ class _GlobalSearchModalState extends BaseCustomModalState<GlobalSearchModal> {
     // Проверяем, существует ли чат локально
     final existingChat =
         await widget.localChatRepo.getChatByServerId(serverChatId);
-    final ChatModel finalChat = existingChat ?? chatModel;
+    final ChatModel finalChat = existingChat != null && chatModel.isChannel &&
+            (chatModel.raw['can_post'] is bool ||
+                chatModel.raw['settings_access'] is Map ||
+                chatModel.raw.containsKey('discussion_group_id'))
+        ? existingChat.copyWith(
+            raw: chatModel.raw,
+            otherUser: {...?existingChat.otherUser, ...?chatModel.otherUser},
+          )
+        : existingChat ?? chatModel;
 
     if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final navigator = Navigator.of(context);

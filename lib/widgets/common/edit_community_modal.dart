@@ -7,6 +7,7 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
 import '../../l10n/community_settings_localizations.dart';
 import '../../models/chat/chat_model.dart';
+import '../../models/chat/channel_settings_access.dart';
 import '../../services/chat/chat_local_repository.dart';
 import '../../services/chat/group_channel_service.dart';
 import '../../styles/app_styles.dart';
@@ -41,7 +42,9 @@ class EditChannelModal extends CreateChannelModal {
       chatId: chat.id,
       isGroup: false,
     );
-    if (!context.mounted || data == null) return null;
+    if (!context.mounted ||
+        data == null ||
+        !ChannelSettingsAccess.fromApi(data).canOpen) return null;
     return BaseCustomModal.show<Map<String, dynamic>>(
       context: context,
       child: EditChannelModal(
@@ -184,8 +187,12 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
 
   Map<String, dynamic> get data => widget.initialData;
   bool get _isCreator => data['is_creator'] == true || data['is_owner'] == true;
-  bool get _canManage =>
-      _isCreator || _permissions['manage-permissions'] == true;
+  ChannelSettingsAccess get _channelAccess =>
+      ChannelSettingsAccess.fromApi(data);
+  bool get _canEditInfo => widget.isGroup || _channelAccess.editInfo;
+  bool get _canManage => widget.isGroup
+      ? _isCreator || _permissions['manage-permissions'] == true
+      : _channelAccess.manageSettings;
 
   @override
   void initState() {
@@ -201,7 +208,10 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
         ? Map<String, dynamic>.from(data['admin_permissions'] as Map)
         : <String, dynamic>{};
     _permissions = {
-      for (final key in _permissionKeys) key: rawPermissions[key] != false
+      for (final key in _permissionKeys)
+        key: widget.isGroup
+            ? rawPermissions[key] != false
+            : rawPermissions[key] == true
     };
     final advanced = data['advanced_settings'] is Map
         ? Map<String, dynamic>.from(data['advanced_settings'] as Map)
@@ -253,7 +263,7 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
   Future<void> _save() async {
     final name = _name.text.trim();
     final username = _username.text.trim().replaceAll('@', '');
-    if (name.isEmpty || (!_isPrivate && username.isEmpty)) {
+    if (_canEditInfo && (name.isEmpty || (!_isPrivate && username.isEmpty))) {
       setState(() => _error = name.isEmpty
           ? l10n.text('messenger.editChat.nameRequired')
           : l10n.text('messenger.editChat.publicNicknameRequired'));
@@ -277,24 +287,28 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
             },
           }
         : {
+            if (data['advanced_settings'] case final Map settings)
+              ...Map<String, dynamic>.from(settings),
             'reactions_enabled': _reactionsEnabled,
             'allowed_reactions': _allowedReactions.toList(),
           };
     final payload = <String, dynamic>{
-      'name': name,
-      'description': _description.text.trim(),
-      'privacy': _isPrivate ? 'private' : 'public',
-      if (!_isPrivate) 'username': username,
+      if (_canEditInfo) ...{
+        'name': name,
+        'description': _description.text.trim(),
+        'privacy': _isPrivate ? 'private' : 'public',
+        if (!_isPrivate) 'username': username,
+        if (!widget.isGroup) 'discussion_group_id': _discussionGroupId ?? '',
+      },
       if (_isCreator) 'admin_permissions': jsonEncode(_permissions),
       if (_canManage) 'advanced_settings': jsonEncode(advanced),
       if (widget.isGroup) 'group_calls_enabled': _groupCallsEnabled,
-      if (!widget.isGroup) 'discussion_group_id': _discussionGroupId ?? '',
     };
     final result = await widget.service.updateCommunity(
       chatId: widget.chat.id,
       isGroup: widget.isGroup,
       data: payload,
-      avatarFile: _avatarFile,
+      avatarFile: _canEditInfo ? _avatarFile : null,
     );
     if (!mounted) return;
     if (result == null) {
@@ -310,6 +324,7 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
       'description': result['description'],
       'group_calls_enabled': result['group_calls_enabled'],
       'discussion_group_id': result['discussion_group_id'],
+      'discussion_group_attached_at': result['discussion_group_attached_at'],
       'discussion_group_name': result['discussion_group_name'],
       'advanced_settings': result['advanced_settings'],
       'admin_permissions': result['admin_permissions'],
@@ -333,40 +348,42 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _field(l10n.text('messenger.editChat.name'), _name, maxLength: 100),
-          _field(
-            l10n.text('messenger.editChat.description'),
-            _description,
-            maxLength: 500,
-            maxLines: 3,
-          ),
-          const SizedBox(height: 14),
-          _settingsSwitchCard(
-            title: l10n.text(
-              _isPrivate
-                  ? 'messenger.editChat.private'
-                  : 'messenger.editChat.public',
-            ),
-            subtitle: _isPrivate
-                ? l10n.text('messenger.editChat.inviteOnly')
-                : (widget.isGroup
-                    ? l10n.text('messenger.editChat.publicJoin')
-                    : l10n.text('messenger.editChat.publicSubscribe')),
-            value: _isPrivate,
-            icon: _isPrivate ? FontAwesomeIcons.lock : FontAwesomeIcons.globe,
-            onChanged: (v) => setState(() => _isPrivate = v),
-          ),
-          if (!_isPrivate)
+          if (_canEditInfo) ...[
+            _field(l10n.text('messenger.editChat.name'), _name, maxLength: 100),
             _field(
-              l10n.text('messenger.editChat.nickname'),
-              _username,
-              prefix: '@',
-              maxLength: 50,
+              l10n.text('messenger.editChat.description'),
+              _description,
+              maxLength: 500,
+              maxLines: 3,
             ),
-          if (_isPrivate &&
-              (data['invite_link']?.toString().isNotEmpty ?? false))
-            _readOnlyValue(l10n.text('messenger.editChat.inviteLink'),
-                'xaneo.ru/${data['invite_link']}'),
+            const SizedBox(height: 14),
+            _settingsSwitchCard(
+              title: l10n.text(
+                _isPrivate
+                    ? 'messenger.editChat.private'
+                    : 'messenger.editChat.public',
+              ),
+              subtitle: _isPrivate
+                  ? l10n.text('messenger.editChat.inviteOnly')
+                  : (widget.isGroup
+                      ? l10n.text('messenger.editChat.publicJoin')
+                      : l10n.text('messenger.editChat.publicSubscribe')),
+              value: _isPrivate,
+              icon: _isPrivate ? FontAwesomeIcons.lock : FontAwesomeIcons.globe,
+              onChanged: (v) => setState(() => _isPrivate = v),
+            ),
+            if (!_isPrivate)
+              _field(
+                l10n.text('messenger.editChat.nickname'),
+                _username,
+                prefix: '@',
+                maxLength: 50,
+              ),
+            if (_isPrivate &&
+                (data['invite_link']?.toString().isNotEmpty ?? false))
+              _readOnlyValue(l10n.text('messenger.editChat.inviteLink'),
+                  'xaneo.ru/${data['invite_link']}'),
+          ],
           if (widget.isGroup) ...[
             _sectionTitle(l10n.text('messenger.editChat.groupCalls')),
             _settingsSwitchCard(
@@ -375,7 +392,7 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
                 icon: FontAwesomeIcons.phone,
                 value: _groupCallsEnabled,
                 onChanged: (v) => setState(() => _groupCallsEnabled = v)),
-          ] else ...[
+          ] else if (_canEditInfo) ...[
             _sectionTitle(l10n.text('messenger.editChat.discussionGroup')),
             InlineDropdown<String?>(
               value: _groups.any((group) =>
@@ -383,14 +400,18 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
                   ? _discussionGroupId
                   : null,
               options: [
-                InlineDropdownOption(null, l10n.text('messenger.editChat.notLinked')),
+                InlineDropdownOption(
+                    null, l10n.text('messenger.editChat.notLinked')),
                 for (final group in _groups)
-                  InlineDropdownOption(group.id.replaceFirst('group_', ''), group.name),
+                  InlineDropdownOption(
+                      group.id.replaceFirst('group_', ''), group.name),
               ],
-              onChanged: _saving ? null : (value) => setState(() => _discussionGroupId = value),
+              onChanged: _saving
+                  ? null
+                  : (value) => setState(() => _discussionGroupId = value),
             ),
           ],
-          if (_canManage || _isCreator) _adminPermissions(),
+          if (_isCreator || (widget.isGroup && _canManage)) _adminPermissions(),
           if (!widget.isGroup && _canManage) _reactionSettings(),
           if (widget.isGroup && _canManage) _slowModeSettings(),
           if (_error != null) _errorBanner(_error!),
@@ -430,9 +451,10 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
       title: Text(l10n.text(widget.isGroup
           ? 'messenger.editChat.editGroupTitle'
           : 'messenger.editChat.editChannelTitle')),
-      subtitle: l10n.text('messenger.editChat.avatarHint'),
+      subtitle:
+          _canEditInfo ? l10n.text('messenger.editChat.avatarHint') : null,
       leading: GestureDetector(
-        onTap: _pickAvatar,
+        onTap: _canEditInfo && !_saving ? _pickAvatar : null,
         child: Stack(children: [
           Container(
             width: 64,
@@ -459,18 +481,19 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
                         size: 22))
                 : null,
           ),
-          Positioned(
-              right: 0,
-              bottom: 0,
-              child: Container(
-                width: 22,
-                height: 22,
-                decoration: BoxDecoration(
-                    color: context.xaneoTextPrimary, shape: BoxShape.circle),
-                child: Center(
-                    child: FaIcon(FontAwesomeIcons.camera,
-                        size: 11, color: context.xaneoSurface)),
-              )),
+          if (_canEditInfo)
+            Positioned(
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                      color: context.xaneoTextPrimary, shape: BoxShape.circle),
+                  child: Center(
+                      child: FaIcon(FontAwesomeIcons.camera,
+                          size: 11, color: context.xaneoSurface)),
+                )),
         ]),
       ),
       trailing: const MobileModalCloseButton(),
@@ -505,10 +528,10 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
               fontWeight: FontWeight.w700, color: context.xaneoTextPrimary)));
   Widget _switchTile(
           {required String title,
-          required String subtitle,
+          String? subtitle,
           required bool value,
           required FaIconData icon,
-          required ValueChanged<bool> onChanged}) =>
+          required ValueChanged<bool>? onChanged}) =>
       _settingsSwitchCard(
           title: title,
           subtitle: subtitle,
@@ -517,10 +540,10 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
           onChanged: onChanged);
   Widget _settingsSwitchCard(
           {required String title,
-          required String subtitle,
+          String? subtitle,
           required bool value,
           required FaIconData icon,
-          required ValueChanged<bool> onChanged}) =>
+          required ValueChanged<bool>? onChanged}) =>
       Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
@@ -540,11 +563,12 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
                         fontSize: 15,
                         fontWeight: FontWeight.w500,
                         fontFamily: null)),
-                Text(subtitle,
-                    style: const TextStyle(
-                        color: Color(0xFF888888),
-                        fontSize: 12,
-                        fontFamily: null)),
+                if (subtitle != null)
+                  Text(subtitle,
+                      style: const TextStyle(
+                          color: Color(0xFF888888),
+                          fontSize: 12,
+                          fontFamily: null)),
               ])),
           Switch.adaptive(
               value: value,
@@ -588,49 +612,71 @@ class _CommunitySettingsFormState extends State<_CommunitySettingsForm> {
     ]);
   }
 
-  Widget _reactionSettings() =>
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+  Widget _reactionSettings() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         _sectionTitle(l10n.text('messenger.reactions.title')),
         _switchTile(
-            title: l10n.text(_reactionsEnabled
-                ? 'messenger.common.enabledPlural'
-                : 'messenger.common.disabledPlural'),
-            subtitle: l10n.text('messenger.reactions.choose'),
-            icon: FontAwesomeIcons.faceSmile,
-            value: _reactionsEnabled,
-            onChanged: (v) => setState(() => _reactionsEnabled = v)),
+          title: l10n.text(_reactionsEnabled
+              ? 'messenger.common.enabledPlural'
+              : 'messenger.common.disabledPlural'),
+          icon: FontAwesomeIcons.faceSmile,
+          value: _reactionsEnabled,
+          onChanged: _saving
+              ? null
+              : (value) {
+                  setState(() => _reactionsEnabled = value);
+                },
+        ),
         if (_reactionsEnabled) ...[
-          Wrap(
+          const SizedBox(height: 12),
+          if (_allowedReactions.isNotEmpty)
+            Wrap(
               spacing: 8,
-              runSpacing: 8,
-              children: _allowedReactions
-                  .map((emoji) => InputChip(
-                      label: Text(emoji, style: const TextStyle(fontSize: 20)),
-                      onDeleted: () =>
-                          setState(() => _allowedReactions.remove(emoji))))
-                  .toList()),
-          const SizedBox(height: 10),
+              runSpacing: 6,
+              children: [
+                for (final emoji in _allowedReactions)
+                  InputChip(
+                    label: Text(emoji, style: const TextStyle(fontSize: 19)),
+                    onDeleted: _saving
+                        ? null
+                        : () => setState(() => _allowedReactions.remove(emoji)),
+                  ),
+              ],
+            ),
+          const SizedBox(height: 6),
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
             title: Text(l10n.text('messenger.reactions.chooseAvailable')),
             children: [
-              SizedBox(
-                height: 330,
-                child: EmojiPickerPanel(
-                  isDark: context.isDarkTheme,
-                  onEmojiSelected: (emoji) => setState(() {
-                    if (_allowedReactions.contains(emoji)) {
-                      _allowedReactions.remove(emoji);
-                    } else {
-                      _allowedReactions.add(emoji);
-                    }
-                  }),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: SizedBox(
+                    height: (MediaQuery.sizeOf(context).height * .48)
+                        .clamp(200.0, 320.0),
+                    child: EmojiPickerPanel(
+                      isDark: context.isDarkTheme,
+                      onEmojiSelected: (emoji) {
+                        if (_saving) return;
+                        setState(() {
+                          if (!_allowedReactions.remove(emoji)) {
+                            _allowedReactions.add(emoji);
+                          }
+                        });
+                      },
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
         ],
-      ]);
+      ],
+    );
+  }
 
   Widget _slowModeSettings() {
     const presets = [5, 10, 30, 60, 300, 900, 3600];

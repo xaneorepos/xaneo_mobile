@@ -1,3 +1,4 @@
+import '../../models/chat/channel_settings_access.dart';
 import 'dart:async';
 import '../../widgets/xb_todos.dart';
 import 'dart:convert';
@@ -143,7 +144,8 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
   int _selectedTabIndex = 0;
   int? _localChatId;
   bool _loadingChatId = true;
-  bool _canEditCommunity = false;
+  late bool _canEditCommunity = widget.chat.isChannel &&
+      ChannelSettingsAccess.fromApi(widget.chat.raw).canOpen;
   String? _accessToken;
 
   // Recompute the categories in the subscription when the message data changes.
@@ -235,9 +237,10 @@ class _ChatInfoScreenState extends State<ChatInfoScreen> {
       final data = response.data;
       if (!mounted || data is! Map) return;
       setState(() {
-        _canEditCommunity = data['is_creator'] == true ||
-            data['is_owner'] == true ||
-            data['is_admin'] == true;
+        _canEditCommunity = widget.chat.isChannel
+            ? ChannelSettingsAccess.fromApi(data).canOpen
+            : data['is_creator'] == true || data['is_owner'] == true ||
+                data['is_admin'] == true;
       });
     } catch (_) {}
   }

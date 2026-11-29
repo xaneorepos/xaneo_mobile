@@ -1,3 +1,5 @@
+import '../../models/chat/channel_discussion_metadata.dart';
+import '../../models/chat/channel_settings_access.dart';
 import '../../config/feature_flags.dart';
 import '../../widgets/xb_markdown_text.dart';
 import '../../widgets/xb_markdown_composer.dart';
@@ -676,10 +678,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _isInitialLoadDone = false;
   final Set<String> _animatedMessageIds = {};
   final Set<String> _messagesToAnimate = {};
+  ChannelSettingsAccess _channelAccess = const ChannelSettingsAccess();
+  bool get _canOpenCommunitySettings => widget.discussion == null &&
+      (widget.chat.isChannel
+          ? _channelAccess.canOpen
+          : widget.chat.isGroup && (_isOwner || _isCommunityAdmin));
   bool _isOwner = false;
   bool _isCommunityAdmin = false;
   bool _isMember = true;
-  bool _canWrite = true;
+  bool _canWrite = false;
+  bool get _mayPublish => !widget.chat.isChannel ||
+      widget.discussion != null || _canWrite;
   Timer? _slowModeTimer;
   final _slowModeCountdown = ValueNotifier(0);
   DateTime? _slowModeEndsAt;
@@ -739,6 +748,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ? Map<String, dynamic>.from(widget.chat.otherUser!)
         : null;
     _localChatRepo = context.read<LocalChatRepository>();
+    if (widget.chat.isChannel) {
+      _otherUser = {
+        ...?_otherUser,
+        ...channelDiscussionMetadata(widget.chat.raw),
+      };
+      if (widget.chat.raw['settings_access'] is Map) {
+        _localChatRepo.setChannelSettingsAccess(
+          widget.chat.id, ChannelSettingsAccess.fromApi(widget.chat.raw),
+        );
+      }
+      _channelAccess = _localChatRepo.channelSettingsAccess(widget.chat.id);
+      final initialGrant = widget.chat.raw['can_post'];
+      if (initialGrant is bool) {
+        _localChatRepo.setChannelPostingPermission(widget.chat.id, initialGrant);
+      }
+      _canWrite = _localChatRepo.canPostToChannel(widget.chat.id);
+    }
     _chatService = ChatService(apiClient: context.read<ApiClient>());
     _loadBotCommands();
     _messagesStream = _localChatRepo.watchMessagesForServerChat(widget.chat.id,
@@ -809,6 +835,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _chatWebSocketService.reconnect(widget.chat.id);
+      if (widget.chat.isChannel && widget.discussion == null) _fetchChatDetails();
     }
   }
 
@@ -906,9 +933,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (widget.chat.otherUser!['is_member'] != null) {
         _isMember = widget.chat.otherUser!['is_member'] == true;
       }
-      if (widget.chat.otherUser!['can_write'] != null) {
-        _canWrite = widget.chat.otherUser!['can_write'] == true;
-      }
     }
 
     // 1. Check if chat exists locally
@@ -942,6 +966,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     _isEphemeralPreview = !initialIsMember;
     _isMember = initialIsMember;
+    if (widget.chat.isChannel) _fetchChatDetails();
 
     if (initialIsMember && localId != null) {
       final user = context.read<AuthProvider>().user;
@@ -1004,8 +1029,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // 4. Mark messages as read since the chat is open
     _markChatAsRead();
 
-    // 5. Fetch group/channel details for owner check
-    _fetchChatDetails();
+    if (!widget.chat.isChannel) _fetchChatDetails();
 
     if (_localChatId != null) {
       _sweepEncryptedMessages(_localChatId!);
@@ -1599,9 +1623,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         offset: 0,
       );
 
+      if (!mounted) return;
       if (response != null) {
         final results = response['results'] as List<dynamic>? ?? [];
-        if (results.isEmpty) return;
+        if (results.isEmpty) {
+          _applyDiscussionBinding(response);
+          return;
+        }
 
         final List<MessagesCompanion> companions = [];
         final sentCiphertexts = <String, String>{};
@@ -1736,6 +1764,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         newMessagesCount -= replaced.where((id) => !existingMap.containsKey(id)).length;
 
         if (mounted) {
+          _applyDiscussionBinding(response);
           setState(() {
             if (newMessagesCount > 0) {
               _limit += newMessagesCount;
@@ -2147,10 +2176,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         offset: localCount,
       );
 
+      if (!mounted) return;
       if (response != null) {
         final results = response['results'] as List<dynamic>? ?? [];
         if (results.isEmpty) {
           if (mounted) {
+            _applyDiscussionBinding(response);
             setState(() {
               _hasMoreMessages = false;
               _isHistoryLoading = false;
@@ -2288,7 +2319,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         await _saveStructuredHistory(companions, sentCiphertexts);
 
         if (mounted) {
-          // Single setState: update limit + stream + hasMore + loading flag all at once
+          _applyDiscussionBinding(response);
+          // Update the stream and pagination together.
           setState(() {
             _limit = localCount + results.length + _loadedMessages.where(
               (message) => isPendingStructuredMessage(message.serverMessageId),
@@ -2321,6 +2353,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if ((type == 'channel_comment' || type == 'encrypted_message') &&
           replyId == _discussionMirrorId) {
         await _loadDiscussion();
+      }
+      return;
+    }
+    if (type == 'error' && event['code'] == 'channel_post_forbidden' &&
+        widget.chat.isChannel && mounted) {
+      _localChatRepo.setChannelPostingPermission(widget.chat.id, false);
+      setState(() => _canWrite = false);
+      if (event['message'] is String) {
+        CustomToast.show(context, event['message'] as String, type: ToastType.error);
+      }
+      final clientId = event['client_message_id'];
+      if (clientId is String &&
+          (_pendingTextTempIds.remove(clientId) ||
+              isPendingStructuredMessage(clientId))) {
+        await _localChatRepo.deleteMessageByServerId(clientId);
       }
       return;
     }
@@ -2359,7 +2406,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (type == 'comment_count_update') {
       final postId = int.tryParse(event['post_id']?.toString() ?? '');
       if (widget.chat.isChannel && postId != null) {
-        _commentSummaries.remove(postId);
         _requestedCommentSummaryIds.remove(postId);
         _queueCommentSummary(postId);
       }
@@ -2606,7 +2652,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final postId = int.tryParse(
             (event['reply_to'] ?? event['reply_to_id'])?.toString() ?? '');
         if (postId != null) {
-          _commentSummaries.remove(postId);
           _requestedCommentSummaryIds.remove(postId);
           _queueCommentSummary(postId);
         }
@@ -3608,6 +3653,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _scheduleDraft() async {
+    if (!_mayPublish) return;
     final original = _messageController.text;
     final text = original.trim();
     final files = List<AttachmentComposition>.from(_attachments);
@@ -3680,6 +3726,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _sendMessage() async {
+    if (!_mayPublish) return;
     if (widget.discussion != null) {
       await _sendDiscussionMessage();
       return;
@@ -3919,12 +3966,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           messageData: Value(jsonEncode({'link_preview': linkPreview})),
         ));
       }
+      if (!mounted || !_mayPublish) throw StateError('Posting permission changed');
       final bool sent;
       _pendingTextTempIds.add(tempId);
       if (localAttachments.isNotEmpty) {
         sent = await _chatWebSocketService.send({
           'type': 'encrypted_message',
           'chat_id': widget.chat.id,
+          if (widget.chat.isChannel) 'client_message_id': tempId,
           'encrypted_text': encryptedText,
           if (linkPreview != null) 'link_preview': linkPreview,
           'file_id': firstFileId,
@@ -3935,6 +3984,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         sent = await _chatWebSocketService.send({
           'type': 'encrypted_message',
           'chat_id': widget.chat.id,
+          if (widget.chat.isChannel) 'client_message_id': tempId,
           'encrypted_text': encryptedText,
           if (linkPreview != null) 'link_preview': linkPreview,
           'images': [],
@@ -4068,6 +4118,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     required String heading,
     required Map<String, dynamic> config,
   }) async {
+    if (!_mayPublish) return;
     final type = content['type'] as String;
     final poll = type == 'poll';
     final chatId = widget.chat.id;
@@ -4116,6 +4167,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         throw StateError('Local pending message unavailable');
       }
       pendingId = correlatedId;
+      if (!mounted || !_mayPublish) throw StateError('Posting permission changed');
       if (!await socket.send({
         'type': poll ? 'poll_message' : 'todo_list_message',
         'encrypted_content': encrypted,
@@ -4123,6 +4175,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         else 'encrypted_title': encryptedHeading,
         if (poll) 'poll_config': config else 'todo_config': config,
         'chat_id': chatId,
+        if (widget.chat.isChannel) 'client_message_id': pendingId,
       })) {
         throw StateError('Could not send structured message');
       }
@@ -5441,6 +5494,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     avatar: headerAvatar,
                     avatarGradient: headerAvatarGradient,
                     otherUser: _otherUser,
+                    raw: {
+                      ...widget.chat.raw,
+                      if (widget.chat.isChannel) 'settings_access': _channelAccess.toJson(),
+                    },
                   );
                   final targetMsgId = await ChatInfoScreen.open(
                     context,
@@ -5509,6 +5566,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           ),
         ),
         actions: [
+          if (widget.chat.isChannel && _canOpenCommunitySettings) ...[
+            Center(
+              child: Tooltip(
+                message: CommunitySettingsLocalizations.of(context)
+                    .text('messenger.editChat.settingsChannel'),
+                child: _buildHeaderDroplet(
+                  isCircle: true,
+                  onTap: _openCommunitySettings,
+                  child: Icon(
+                    Icons.settings_outlined,
+                    color: context.xaneoTextPrimary,
+                    size: 20,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
           if (_canCall()) ...[
             Center(
               child: _buildHeaderDroplet(
@@ -5957,12 +6032,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 4),
           ],
-          Text(
-            statusText,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              color: color,
+          Flexible(
+            child: Text(
+              statusText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                color: color,
+              ),
             ),
           ),
         ],
@@ -6077,7 +6156,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     UserModel? currentUser,
   ) {
     final discussion = _discussionTargetForMessage(msg);
-    if (discussion != null) _queueCommentSummary(discussion.postId);
     final isOrigin =
         widget.discussion != null &&
         msg.serverMessageId == widget.discussion!.postId.toString();
@@ -6199,7 +6277,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           commentFooter: !widget.chat.isChannel || discussion == null
               ? null
               : ChannelCommentFooter(
-                  summary: _commentSummaries[discussion.postId],
+                  summary: _commentSummaries[discussion.postId] ?? discussion.summary,
                   onOpen: () =>
                       _openDiscussion(discussion.channelId, discussion.postId),
                 ),
@@ -6208,28 +6286,47 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  ({int channelId, int postId})? _discussionTargetForMessage(Message message) {
-    if (!widget.chat.isChannel) return null;
-    // Chat details arrive after the message stream. Until then, show the
-    // discussion entry for channel posts and resolve its group on tap.
-    final details = _otherUser;
-    if (details != null && details.containsKey('discussion_group_id') &&
-        (int.tryParse(details['discussion_group_id']?.toString() ?? '') ?? 0) <= 0) {
-      return null;
+  void _applyDiscussionBinding(Map source) {
+    if (!widget.chat.isChannel) return;
+    final binding = channelDiscussionMetadata(source);
+    if (binding.isEmpty ||
+        channelDiscussionBinding(binding) == channelDiscussionBinding(_otherUser)) {
+      return;
     }
+    _commentSummaryTimer?.cancel();
+    _pendingCommentSummaryIds.clear();
+    _requestedCommentSummaryIds.clear();
+    setState(() {
+      _commentSummaries.clear();
+      _otherUser = {...?_otherUser, ...binding};
+    });
+  }
+
+  ({int channelId, int postId, Map<String, dynamic>? summary})?
+      _discussionTargetForMessage(Message message) {
+    if (!widget.chat.isChannel) return null;
     final channelId = int.tryParse(widget.chat.id.replaceFirst('channel_', ''));
     final postId = int.tryParse(message.serverMessageId);
-    final attachedAt = DateTime.tryParse(
-      _otherUser?['discussion_group_attached_at']?.toString() ?? '',
-    );
-    if (attachedAt != null && message.timestamp.isBefore(attachedAt))
-      return null;
     if (channelId == null || postId == null || postId <= 0) return null;
-    return (channelId: channelId, postId: postId);
+    final binding = channelDiscussionBinding(_otherUser);
+    final metadata = xbTodoMap(xbTodoMap(message.messageData)['channel_discussion']);
+    if (!channelPostSupportsComments(
+      groupId: binding.groupId,
+      attachedAt: binding.attachedAt,
+      postedAt: message.timestamp,
+      messageType: message.messageType ?? '',
+      metadata: metadata,
+    )) return null;
+    return (
+      channelId: channelId,
+      postId: postId,
+      summary: metadata['group_id'] == binding.groupId ? metadata : null,
+    );
   }
 
   void _queueCommentSummary(int postId) {
-    if (_requestedCommentSummaryIds.contains(postId)) return;
+    if (channelDiscussionBinding(_otherUser).groupId == null ||
+        _requestedCommentSummaryIds.contains(postId)) return;
     _requestedCommentSummaryIds.add(postId);
     _pendingCommentSummaryIds.add(postId);
     _commentSummaryTimer?.cancel();
@@ -6241,7 +6338,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _loadCommentSummaries() async {
     final channelId = int.tryParse(widget.chat.id.replaceFirst('channel_', ''));
-    if (channelId == null || _pendingCommentSummaryIds.isEmpty) return;
+    final binding = channelDiscussionBinding(_otherUser);
+    if (channelId == null || binding.groupId == null ||
+        _pendingCommentSummaryIds.isEmpty) return;
     final ids = _pendingCommentSummaryIds.take(100).toList();
     _pendingCommentSummaryIds.removeAll(ids);
     try {
@@ -6249,20 +6348,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         '/channels/$channelId/comments/summaries/',
         queryParameters: {'post_ids': ids.join(',')},
       );
-      if (!mounted) return;
+      if (!mounted || binding != channelDiscussionBinding(_otherUser)) return;
       final payload = Map<String, dynamic>.from(response.data as Map);
       final summaries = Map<String, dynamic>.from(
         payload['summaries'] as Map? ?? {},
       );
       setState(() {
         for (final id in ids) {
-          _commentSummaries[id] = Map<String, dynamic>.from(
-            summaries['$id'] as Map? ?? {'count': 0, 'recent_commenters': []},
-          );
+          final summary = summaries['$id'];
+          if (summary is Map) {
+            _commentSummaries[id] = Map<String, dynamic>.from(summary);
+          }
         }
       });
     } catch (error) {
       debugPrint('Failed to load comment summaries: $error');
+      if (binding != channelDiscussionBinding(_otherUser)) return;
       _requestedCommentSummaryIds.removeAll(ids);
     }
     if (_pendingCommentSummaryIds.isNotEmpty) _loadCommentSummaries();
@@ -6281,16 +6382,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openDiscussion(int channelId, int postId) async {
-    var groupId = widget.chat.isGroup
+    final groupId = widget.chat.isGroup
         ? int.tryParse(widget.chat.id.replaceFirst('group_', ''))
-        : int.tryParse(_otherUser?['discussion_group_id']?.toString() ?? '');
-    if (groupId == null && widget.chat.isChannel) {
-      await _fetchChatDetails();
-      if (!mounted) return;
-      groupId = int.tryParse(
-        _otherUser?['discussion_group_id']?.toString() ?? '',
-      );
-    }
+        : channelDiscussionBinding(_otherUser).groupId;
     if (groupId == null) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -6310,7 +6404,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ),
     );
     if (mounted) {
-      _commentSummaries.remove(postId);
       _requestedCommentSummaryIds.remove(postId);
       _queueCommentSummary(postId);
     }
@@ -6443,13 +6536,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildBottomBar(BuildContext context) {
-    if ((widget.chat.isGroup || widget.chat.isChannel) && !_isMember) {
-      return _buildJoinButton(context);
+    if (widget.chat.isChannel && !_mayPublish) {
+      return _isMember
+          ? _buildChannelSubscribedBar(context)
+          : _buildJoinButton(context);
     }
-
-    if (widget.chat.isChannel && _isMember && !_canWrite) {
-      return _buildChannelSubscribedBar(context);
-    }
+    if (widget.chat.isGroup && !_isMember) return _buildJoinButton(context);
 
     if (_replyingToMessage != null) {
       return Column(
@@ -6531,18 +6623,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildChannelSubscribedBar(BuildContext context) {
+    final strings = AppLocalizations.of(context);
+    const color = Colors.redAccent;
     return Container(
       width: double.infinity,
-      height: 52,
+      constraints: const BoxConstraints(minHeight: 52),
       decoration: BoxDecoration(
-        color: Color(0xFF1B1B22),
+        color: const Color(0xFF1B1B22),
         borderRadius: BorderRadius.circular(26),
-        border: Border.all(
-          color: Colors.white.withOpacity(0.12),
-          width: 1,
-        ),
+        border: Border.all(color: Colors.white.withValues(alpha: .12)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Row(
         children: [
           const FaIcon(
@@ -6550,63 +6641,40 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             color: Colors.white54,
             size: 16,
           ),
-          const SizedBox(width: 10),
-          Text(
-            (AppLocalizations.of(context)?.vyPodpisany_5fb9 ?? 'Fallback'),
-            style: TextStyle(
-              color: Colors.white70,
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-              fontFamily: null,
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              strings?.vyPodpisany_5fb9 ?? 'You are subscribed',
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
-          const Spacer(),
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: _isJoining ? null : _handleUnsubscribeChannel,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.redAccent.withOpacity(0.15),
+          const SizedBox(width: 8),
+          Flexible(
+            child: TextButton.icon(
+              onPressed: _isJoining ? null : _handleUnsubscribeChannel,
+              style: TextButton.styleFrom(
+                foregroundColor: color,
+                backgroundColor: color.withValues(alpha: .15),
+                shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: Colors.redAccent.withOpacity(0.3),
-                    width: 1,
-                  ),
+                  side: BorderSide(color: color.withValues(alpha: .3)),
                 ),
-                child: _isJoining
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          color: Colors.redAccent,
-                          strokeWidth: 2,
-                        ),
-                      )
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          FaIcon(
-                            FontAwesomeIcons.arrowRightFromBracket,
-                            color: Colors.redAccent,
-                            size: 13,
-                          ),
-                          SizedBox(width: 6),
-                          Text(
-                            (AppLocalizations.of(context)?.otpisatsya_ee2d ??
-                                'Fallback'),
-                            style: TextStyle(
-                              color: Colors.redAccent,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              fontFamily: null,
-                            ),
-                          ),
-                        ],
-                      ),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+              icon: _isJoining
+                  ? const SizedBox.square(
+                      dimension: 14,
+                      child: CircularProgressIndicator(color: color, strokeWidth: 2),
+                    )
+                  : const FaIcon(FontAwesomeIcons.arrowRightFromBracket, size: 13),
+              label: Text(
+                strings?.otpisatsya_ee2d ?? 'Unsubscribe',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ),
@@ -7366,22 +7434,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               data['is_subscribed'] == true ||
               isOwner;
 
-          bool canWrite = true;
-          if (widget.chat.isChannel) {
-            canWrite = data['can_post'] == true ||
-                data['can_write'] == true ||
-                data['is_admin'] == true ||
-                isOwner;
-          } else if (widget.chat.isGroup) {
-            canWrite = isMember &&
-                (data['can_post'] != false && data['can_write'] != false);
-          }
+          final serverPermission = data['can_post'];
+          final legacyPermissions = data['admin_permissions'];
+          final bool canWrite = data['is_banned'] != true &&
+              (serverPermission is bool
+                  ? serverPermission
+                  : isOwner || (isCommunityAdmin && legacyPermissions is Map &&
+                      legacyPermissions['post-messages'] == true));
 
           final existingOtherUser =
-              Map<String, dynamic>.from(widget.chat.otherUser ?? {});
+              Map<String, dynamic>.from(widget.chat.otherUser ?? {})
+                ..remove('can_write');
           existingOtherUser['user_profiles'] = _userProfiles;
           existingOtherUser['is_member'] = isMember;
-          existingOtherUser['can_write'] = canWrite;
           existingOtherUser['avatar_url'] = fetchedAvatar;
           existingOtherUser['avatar_gradient'] = fetchedGradient;
           if (data['group_calls_enabled'] != null) {
@@ -7391,11 +7456,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           if (data['description'] != null) {
             existingOtherUser['description'] = data['description'];
           }
-          if (widget.chat.isChannel) {
-            existingOtherUser['discussion_group_id'] =
-                data['discussion_group_id'];
-            existingOtherUser['discussion_group_attached_at'] =
-                data['discussion_group_attached_at'];
+          if (widget.chat.isChannel && mounted) {
+            _applyDiscussionBinding(data);
+            existingOtherUser.addAll(channelDiscussionMetadata(_otherUser ?? {}));
           }
           if (data['username'] != null) {
             existingOtherUser['username'] = data['username'];
@@ -7418,22 +7481,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             otherUser: existingOtherUser,
           );
 
-          // Сохраняем обновленный чат в локальной БД (с установленным флагом членства)
-          await _localChatRepo.saveChat(updatedChat);
-
-          if (mounted) {
-            setState(() {
-              _otherUser = existingOtherUser;
-              _isOwner = isOwner;
-              _isCommunityAdmin = isCommunityAdmin;
-              _isMember = isMember;
-              _canWrite = canWrite;
-              _isEphemeralPreview = !isMember;
-              if (fetchedName != null && fetchedName.isNotEmpty) {
-                _chatName = fetchedName;
-              }
-            });
+          if (!mounted) return;
+          final channelAccess = ChannelSettingsAccess.fromApi(data);
+          if (widget.chat.isChannel) {
+            _localChatRepo.setChannelPostingPermission(widget.chat.id, canWrite);
+            _localChatRepo.setChannelSettingsAccess(widget.chat.id, channelAccess);
           }
+          setState(() {
+            _otherUser = existingOtherUser;
+            _channelAccess = channelAccess;
+            _isOwner = isOwner;
+            _isCommunityAdmin = isCommunityAdmin;
+            _isMember = isMember;
+            _canWrite = canWrite;
+            _isEphemeralPreview = !isMember;
+            if (fetchedName != null && fetchedName.isNotEmpty) {
+              _chatName = fetchedName;
+            }
+          });
+          await _localChatRepo.saveChat(updatedChat);
         }
       }
     } catch (e) {
@@ -7452,8 +7518,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (!_isEphemeralPreview) {
           await _localChatRepo.deleteChatByServerId(widget.chat.id);
         }
+        if (widget.chat.isChannel) {
+          _localChatRepo.setChannelSettingsAccess(
+            widget.chat.id, const ChannelSettingsAccess(),
+          );
+        }
         if (mounted) {
           setState(() {
+            _channelAccess = const ChannelSettingsAccess();
             _isEphemeralPreview = true;
             _localChatId = null;
             _isMember = false;
@@ -7470,8 +7542,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       isArchived: widget.chat.isArchived,
       isMuted: _isChatMuted,
       canDelete: !widget.chat.isFavorites,
-      canEditCommunity: (widget.chat.isGroup || widget.chat.isChannel) &&
-          (_isOwner || _isCommunityAdmin),
+      canEditCommunity: _canOpenCommunitySettings,
       isGroup: widget.chat.isGroup,
     );
     if (!mounted || action == null) return;
@@ -7621,7 +7692,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             (AppLocalizations.of(context)?.ochistitIstoriyu_837a ?? 'Fallback'),
       ));
     } else if (widget.chat.isChannel) {
-      if (_isOwner || _isCommunityAdmin) {
+      if (_canOpenCommunitySettings) {
         items.add(buildItem(
           value: 'edit',
           icon: FontAwesomeIcons.pen,
@@ -7629,6 +7700,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             context,
           ).text('messenger.editChat.settingsChannel'),
         ));
+      }
+      if (_isOwner || _isCommunityAdmin) {
         items.add(buildItem(
           value: 'clear',
           icon: FontAwesomeIcons.trash,
@@ -8143,6 +8216,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             chat: widget.chat,
           );
     if (!mounted || result == null) return;
+    _applyDiscussionBinding(result);
     setState(() {
       _chatName = result['name']?.toString() ?? _chatName;
       _otherUser = {
@@ -8150,7 +8224,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         'description': result['description'],
         'username': result['username'],
         'group_calls_enabled': result['group_calls_enabled'],
-        'discussion_group_id': result['discussion_group_id'],
         'discussion_group_name': result['discussion_group_name'],
         'avatar_url': result['avatar_url'] ?? result['avatar'],
         'avatar_gradient': result['avatar_gradient'],

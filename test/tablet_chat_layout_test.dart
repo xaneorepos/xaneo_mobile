@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xaneo/l10n/app_localizations.dart';
 import 'package:xaneo/models/auth/user_model.dart';
 import 'package:xaneo/models/chat/chat_model.dart';
+import 'package:xaneo/models/chat/channel_settings_access.dart';
 import 'package:xaneo/providers/appearance_provider.dart';
 import 'package:xaneo/providers/auth_provider.dart';
 import 'package:xaneo/providers/locale_provider.dart';
@@ -33,6 +34,7 @@ import 'package:xaneo/widgets/common/liquid_glass_nav_bar.dart';
 import 'package:xaneo/widgets/common/mobile_settings_modals.dart';
 import 'package:xaneo/widgets/common/mobile_xb_subscription_modal.dart';
 import 'package:xaneo/widgets/common/xaneo_text_selection_menu.dart';
+import 'package:xaneo/widgets/emoji_picker_panel.dart';
 
 class _Auth extends ChangeNotifier implements AuthProvider {
   @override
@@ -48,7 +50,7 @@ class _Auth extends ChangeNotifier implements AuthProvider {
 }
 
 class _Api implements ApiClient {
-  _Api({Future<void>? privacyResponse, this.xbResponse}) {
+  _Api({Future<void>? privacyResponse, this.xbResponse, this.channelDetails}) {
     dio.interceptors
         .add(InterceptorsWrapper(onRequest: (request, handler) async {
       if (request.path == '/user/privacy-settings/') {
@@ -76,7 +78,9 @@ class _Api implements ApiClient {
 
   final privacyUpdates = <Map<String, dynamic>>[];
   final Future<Map<String, dynamic>?> Function()? xbResponse;
+  final Future<Map<String, dynamic>>? channelDetails;
   int xbChecks = 0;
+  int commentSummaryRequests = 0;
 
   @override
   Future<String?> refreshToken() async => null;
@@ -96,6 +100,16 @@ class _Api implements ApiClient {
   @override
   Future<Response> get(String path,
       {Map<String, dynamic>? queryParameters, Options? options}) async {
+    if (path.endsWith('/comments/summaries/')) {
+      commentSummaryRequests++;
+    }
+    if (path.startsWith('/channels/') && channelDetails != null) {
+      return Response(
+        requestOptions: RequestOptions(path: path),
+        statusCode: 200,
+        data: await channelDetails,
+      );
+    }
     if (path == '/xb/subscription/status/') {
       xbChecks++;
       return Response(
@@ -148,10 +162,41 @@ class _Crypto implements CryptoService {
 }
 
 class _Chats implements LocalChatRepository {
-  _Chats({this.firstChatLocalId, this.withArchive = false});
+  _Chats({
+    this.firstChatLocalId,
+    this.withArchive = false,
+    this.extraChats = const [],
+    this.initialMessages,
+  });
 
   final Future<int?>? firstChatLocalId;
   final bool withArchive;
+  final List<ChatModel> extraChats;
+  final List<Message>? initialMessages;
+  final _channelPermissions = <String, bool>{};
+
+  @override
+  bool canPostToChannel(String chatId) => _channelPermissions[chatId] == true;
+
+  @override
+  void setChannelPostingPermission(String chatId, bool allowed) {
+    _channelPermissions[chatId] = allowed;
+  }
+
+  final _settingsAccess = <String, ChannelSettingsAccess>{};
+
+  @override
+  ChannelSettingsAccess channelSettingsAccess(String chatId) =>
+      _settingsAccess[chatId] ?? const ChannelSettingsAccess();
+
+  @override
+  void setChannelSettingsAccess(String chatId, ChannelSettingsAccess access) {
+    _settingsAccess[chatId] = access;
+  }
+
+  @override
+  Future<List<ChatModel>> getAllChats() async => _chats;
+
   final _now = DateTime.now();
   late final _chats = [
     ChatModel(
@@ -167,11 +212,12 @@ class _Chats implements LocalChatRepository {
         isPersonal: true,
         lastMessage: 'See you tomorrow',
         lastMessageTime: _now.subtract(const Duration(minutes: 3))),
+    ...extraChats,
   ];
 
   @override
   Future<int> saveChat(ChatModel model) async => 1;
-  late final messages = [
+  late final messages = initialMessages ?? [
     Message(
         id: 1,
         serverMessageId: '1',
@@ -223,6 +269,147 @@ class _Chats implements LocalChatRepository {
 }
 
 void main() {
+  testWidgets('the channel composer uses the grant before details arrive',
+      (tester) async {
+    final delayedDetails = Completer<Map<String, dynamic>>();
+    final chats = _Chats(extraChats: [
+      ChatModel(
+        id: 'channel_10',
+        name: 'Read only channel',
+        isChannel: true,
+        otherUser: {'is_member': true, 'can_write': true},
+      ),
+      ChatModel.fromJson({
+        'chat_id': 'channel_20',
+        'chat_type': 'channel',
+        'chat_display_name': 'Writable channel',
+        'is_subscribed': true,
+        'can_post': true,
+        'settings_access': {'edit_info': true, 'manage_settings': false},
+      }),
+    ]);
+    await _showMain(
+      tester,
+      const Size(1080, 680),
+      repository: chats,
+      api: _Api(channelDetails: delayedDetails.future),
+    );
+    final composer = find.descendant(
+      of: find.byType(ChatScreen),
+      matching: find.byType(TextField),
+    );
+
+    final settings = find.byTooltip('Channel settings');
+    await tester.tap(_chatRow('Read only channel'));
+    await tester.pump();
+    expect(find.text('You are subscribed'), findsOneWidget);
+    expect(composer, findsNothing);
+    expect(settings, findsNothing);
+
+    await tester.tap(_chatRow('Writable channel'));
+    await tester.pump();
+    expect(find.text('You are subscribed'), findsNothing);
+    expect(composer, findsOneWidget);
+    expect(settings, findsOneWidget);
+
+    delayedDetails.complete({
+      'is_subscribed': true,
+      'is_admin': true,
+      'can_post': false,
+    });
+    await tester.pumpAndSettle();
+    expect(settings, findsNothing);
+    expect(find.text('You are subscribed'), findsOneWidget);
+    expect(composer, findsNothing);
+  });
+
+  testWidgets('channel comments use cached discussion data before details arrive',
+      (tester) async {
+    final details = Completer<Map<String, dynamic>>();
+    final api = _Api(channelDetails: details.future);
+    final repository = _Chats(
+      extraChats: [
+        ChatModel.fromJson({
+          'chat_id': 'channel_31',
+          'chat_type': 'channel',
+          'chat_display_name': 'Linked channel',
+          'is_subscribed': true,
+          'discussion_group_id': 20,
+          'discussion_group_attached_at': '2026-09-10T12:00:00Z',
+        }),
+        ChatModel.fromJson({
+          'chat_id': 'channel_32',
+          'chat_type': 'channel',
+          'chat_display_name': 'Unlinked channel',
+          'is_subscribed': true,
+          'discussion_group_id': null,
+        }),
+      ],
+      initialMessages: [
+        Message(
+          id: 1,
+          serverMessageId: '10',
+          chatId: 1,
+          senderId: '1',
+          textContent: 'Channel post',
+          isRead: true,
+          timestamp: DateTime.utc(2026, 9, 9),
+          messageType: 'regular',
+          messageData: '{"channel_discussion":{"group_id":20,'
+              '"has_thread":true,"count":7,"recent_commenters":[]}}',
+        ),
+      ],
+    );
+    await _showMain(tester, const Size(1080, 680),
+        repository: repository, api: api);
+
+    await tester.tap(_chatRow('Linked channel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelCommentFooter), findsOneWidget);
+    expect(find.text('7 комментариев'), findsOneWidget);
+
+    await tester.tap(_chatRow('Unlinked channel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelCommentFooter), findsNothing);
+    expect(api.commentSummaryRequests, 0);
+  });
+
+  testWidgets('reaction settings are usable in a narrow channel modal',
+      (tester) async {
+    final channel = <String, dynamic>{
+      'chat_id': 'channel_15',
+      'chat_type': 'channel',
+      'chat_display_name': 'Reaction channel',
+      'is_subscribed': true,
+      'can_post': false,
+      'settings_access': {'edit_info': false, 'manage_settings': true},
+      'advanced_settings': {
+        'reactions_enabled': true,
+        'allowed_reactions': ['👍', '❤️', '😂', '😮', '🔥', '🎉', '✨', '🙌'],
+      },
+    };
+    await _showMain(
+      tester,
+      const Size(335, 670),
+      repository: _Chats(extraChats: [ChatModel.fromJson(channel)]),
+      api: _Api(channelDetails: Future.value(channel)),
+    );
+    await tester.tap(_chatRow('Reaction channel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Channel settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Message reactions'), findsOneWidget);
+    final selector = find.widgetWithText(ExpansionTile, 'Choose available reactions');
+    await tester.ensureVisible(selector);
+    await tester.tap(selector);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    final picker = find.byType(EmojiPickerPanel);
+    expect(picker, findsOneWidget);
+    expect(tester.getSize(picker).width, lessThan(335));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('opens and switches chats beside the list on a tablet',
       (tester) async {
     await _showMain(tester, const Size(1080, 680));
